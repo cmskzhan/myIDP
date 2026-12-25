@@ -1,0 +1,19 @@
+# Copy to terraform.tfvars (ignored by git) and replace the placeholders.
+
+aws_account_id = "000000000000"
+
+# Look up the IDs with:
+#   gh api users/<owner> --jq .id
+#   gh api repos/<owner>/<repo> --jq .id
+github_owner    = "your-github-user"
+github_owner_id = 1
+
+services = {
+  hello-service = {
+    repo    = "hello-service"
+    repo_id = 1
+  }
+}
+
+budget_limit_usd = 25
+budget_email     = "dummy@example.com" # Placeholder: alerts go nowhere until you change it.

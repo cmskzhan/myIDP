@@ -1,0 +1,6 @@
+# Copy to backend.hcl (ignored by git). Shared by foundation/ and cluster/.
+# scripts/create-state-bucket.sh prints the bucket name.
+
+bucket  = "myidp-tfstate-000000000000"
+region  = "eu-north-1"
+profile = "myidp"

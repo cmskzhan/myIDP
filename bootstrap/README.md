@@ -7,10 +7,12 @@ Terraform for the base of the IDP. **Reference only so far: it has never been ap
 | `foundation/` | ECR repositories, GitHub OIDC access, budget alert | Kept |
 | `cluster/` | VPC, EKS, nodes, IAM roles, ArgoCD | Destroyed after each session |
 
+**On hold:** do not run this until sandbox account access is granted. The [step-by-step guide](../steps.md) is the long version.
+
 ## Before the first run
 
-1. Create an AWS CLI profile called `myidp` for the personal account. Use a user or role other than root, and turn on MFA for root.
-2. Create the GitHub service repo. `foundation/` needs its numeric ID.
+1. Create an AWS CLI profile called `myidp`.
+2. Create the service repo. `foundation/` needs its numeric ID.
 3. Run the commands below from `bootstrap/`.
 
 ```bash
@@ -62,4 +64,4 @@ Terraform does not know about resources that Crossplane or Kubernetes created. R
 
 ## Moving to another AWS account
 
-Change the account ID and profile in `backend.hcl` and both `terraform.tfvars` files, then run `init` again with `-reconfigure`. Company accounts often restrict creating IAM roles, OIDC providers and VPCs, so check those permissions first. A company-owned account must also not trust a personal public repo without approval.
+Change the account ID and profile in `backend.hcl` and both `terraform.tfvars` files, then run `init` again with `-reconfigure`. Some sandbox accounts often restrict creating IAM roles, OIDC providers and VPCs, so check those permissions first.

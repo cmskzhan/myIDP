@@ -16,7 +16,7 @@ variable "region" {
 }
 
 variable "aws_profile" {
-  description = "AWS CLI profile. Kept separate from any company profiles."
+  description = "AWS CLI profile. Kept separate from other profiles."
   type        = string
   default     = "myidp"
 }

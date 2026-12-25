@@ -6,11 +6,11 @@ The architecture treats Backstage as the self-service front door, GitHub Actions
 
 ### Scope & Assumptions
 
-- **Purpose:** learning / proof of concept (PoC), not production.
-- **Source control:** public repositories on github.com. Never commit secrets, account details, or company-internal content.
-- **AWS:** one personal account in `eu-north-1` and one EKS cluster, with `dev` and `prod` as namespaces. The cluster is created for a session and destroyed afterwards. 
-- **Status:** design and reference code only. Nothing has been deployed. Will update with progress and real code might appear later on. 
-- **Cost rule:** Open source or free are preferred. EKS and a small AWS budget are accepted; see [Cost & Licensing](#5-cost--licensing).
+- **Purpose:** conceptual proof only, not production.
+- **Source control:** public repository. No secrets, account details, API keys, etc.
+- **AWS:** `eu-north-1` and two EKS clusters, `dev` and `prod`, in a sandbox account. Phase 1 only dev cluster that can be teared down easily to control cost. 
+- **Status:** design and reference code only. Nothing is implemented or deployed yet.
+- **Cost rule:** Preferrably open source or free to use tools. EKS and a small AWS budget are accepted; see [Cost & Licensing](#5-cost--licensing).
 
 ### Initial Decisions
 
@@ -151,7 +151,7 @@ Application CI needs to write to another repo, which the built-in `GITHUB_TOKEN`
 
 ### B. Backstage (App & Infra Scaffolding)
 
-- **Golden Path Templates:** Split templates into Service (runtime + CI + Helm/Kustomize) and Backing Resource (Postgres, queue, bucket) so teams can compose without duplicating boilerplate. Add a Retire Service template.
+- **Golden Path Templates:** Split templates into Service (creates the service repo with runtime and CI, and opens a platform repo PR with a `values.yaml` per environment for the shared Helm chart) and Backing Resource (Postgres, queue, bucket) so teams can compose without duplicating boilerplate. Add a Retire Service template.
 - **Catalog & Ownership:** Auto-register Component, API, Resource, and Group entities with `spec.system` and on-call annotations.
 - **Guardrailed Inputs:** Constrain instance classes, regions, and data-classification enums in template parameters—then still re-verify in OPA so PR edits cannot bypass limits.
 - **Developer Feedback:** Use the ArgoCD and Kubernetes plugins so developers can see their deployment without cluster access.
@@ -159,7 +159,7 @@ Application CI needs to write to another repo, which the built-in `GITHUB_TOKEN`
 ### C. GitHub Actions + OPA (Policy & Supply Chain)
 
 - **Two Enforcement Points:**
-  - **Pre-merge (Conftest + Rego):** Enforce tagging standards, private-only DB flags, encryption, approved base images, and resource quotas on Crossplane XRs and K8s YAML.
+  - **Pre-merge (Conftest + Rego):** Enforce tagging standards, private-only DB flags, encryption, approved base images, and resource quotas on Crossplane XRs and K8s YAML. Render charts with `helm template` first, because OPA must check the final YAML, not the values.
   - **Admission / Cluster-side (Kyverno):** Catch out-of-band `kubectl` edits, and verify image signatures with an `ImageValidatingPolicy` that checks the signing workflow's identity. Start in `Audit`, then switch to `Deny`. Do not write new policies with the legacy `ClusterPolicy` type.
 - **ECR Publishing Rules:** Tag with `sha-<commit>` + semver/release tags, enforce ECR immutability, scan on push, and promote environments by updating the image digest in the platform repo.
 - **Public Repo Safety:**
@@ -190,6 +190,32 @@ Application CI needs to write to another repo, which the built-in `GITHUB_TOKEN`
 
 There is one platform repo, plus one repo per service.
 
+- **Platform repo:** this repo (`myIDP`), shown as `platform/` below. Only `bootstrap/` and the docs exist so far; later roadmap phases add the other folders.
+- **Service repo:** one app's code and its CI (test, lint, build, scan, push, sign, open the digest PR). None exists yet.
+
+**The rule:** if it goes into the image, it lives in the service repo. If it is applied to the cluster, it lives in the platform repo. ArgoCD deploys only from the platform repo.
+
+For example, with `hello-service`:
+
+| What | File or folder | Repo |
+| --- | --- | --- |
+| Code that reads `GREETING` and exposes `/metrics` | `src/` | Service |
+| How the image is built | `Dockerfile` | Service |
+| `GREETING` value, replicas, image digest | `apps-gitops/<env>/hello-service/values.yaml` | Platform |
+| The app's own alerts and dashboard | Same `values.yaml` | Platform |
+| Deployment and Service templates, shared by all services | `charts/service/` | Platform |
+| Prometheus and Grafana settings, shared dashboards and alerts | `observability/` | Platform |
+
+**How many PRs a change needs:**
+
+| Change | Service repo | Platform repo |
+| --- | --- | --- |
+| Change an existing setting | None | 1 |
+| Change code only | 1 | Digest PRs only, opened by CI |
+| Add a new setting that the code must read | 1 for the code | 1 for the value, plus the digest PRs |
+
+For a new setting, merge the value first or give the code a default, so the order does not matter.
+
 ```text
 platform/                       # Platform repo
 ├── bootstrap/
@@ -201,11 +227,17 @@ platform/                       # Platform repo
 │   ├── opa/                    # Rego rules + tests (xr_security.rego, k8s_baseline.rego)
 │   ├── network/                # NetworkPolicy files, synced by ArgoCD
 │   └── kyverno/                # Admission policies, image signature checks
+├── charts/
+│   └── service/                # Helm chart shared by every service
+├── observability/              # Prometheus and Grafana values, shared dashboards and alerts
 ├── crossplane/                 # XRDs, Compositions, provider config
 ├── infra-gitops/               # Crossplane XRs (env-scoped)
 │   └── <env>/<service>/
 └── apps-gitops/                # ArgoCD Applications / ApplicationSets + digests
+    ├── root.yaml               # Root app, applied by hand once per cluster
+    ├── platform/               # Synced by the root app: namespaces, platform tools, observability
     └── <env>/<service>/
+        └── values.yaml         # Settings, image digest, the app's alerts and dashboard
 
 <service>/                      # One repo per service
 ├── src/
@@ -316,7 +348,7 @@ About **$0.32/hour** without RDS: control plane $0.10, two nodes $0.20, public I
 
 ## 6. Roadmap
 
-Build one working path first, then automate it.
+Build one working path first, then automate it. **Follow the [step-by-step guide](steps.md)** for the exact commands and checks.
 
 1. **Bootstrap:** Terraform state, VPC, EKS, ECR, OIDC, budget alert. Prove that teardown works.
 2. **GitOps:** ArgoCD and the root app.

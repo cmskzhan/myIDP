@@ -8,9 +8,9 @@ The architecture treats Backstage as the self-service front door, GitHub Actions
 
 - **Purpose:** learning / proof of concept (PoC), not production.
 - **Source control:** public repositories on github.com. Never commit secrets, account details, or company-internal content.
-- **AWS:** one personal account in `eu-north-1` and one EKS cluster, with `dev` and `prod` as namespaces. The cluster is created for a session and destroyed afterwards. A company sandbox account may replace it later.
-- **Status:** design and reference code only. Nothing has been deployed.
-- **Cost rule:** tools must be open source or free to use. EKS and a small AWS budget are accepted; see [Cost & Licensing](#5-cost--licensing).
+- **AWS:** one personal account in `eu-north-1` and one EKS cluster, with `dev` and `prod` as namespaces. The cluster is created for a session and destroyed afterwards. 
+- **Status:** design and reference code only. Nothing has been deployed. Will update with progress and real code might appear later on. 
+- **Cost rule:** Open source or free are preferred. EKS and a small AWS budget are accepted; see [Cost & Licensing](#5-cost--licensing).
 
 ### Initial Decisions
 

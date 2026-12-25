@@ -1,4 +1,0 @@
-# Copy to terraform.tfvars (ignored by git) and replace the placeholder.
-# api_allowed_cidrs is written to my-ip.auto.tfvars by scripts/update-my-ip.sh.
-
-aws_account_id = "000000000000"

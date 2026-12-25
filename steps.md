@@ -8,27 +8,24 @@ The [roadmap](README.md#6-roadmap) as exact steps. Do them in order, and do not 
 | [2. GitOps](#phase-2-gitops) | Exact commands |
 | [3 to 7](#phases-3-to-7-still-to-build) | Ordered tasks only; the code for them is not written yet |
 
-> **On hold: concept only, internal use only.** Do not run these steps until sandbox account access is granted, and do not publish this content or copy it outside internal systems.
-
 **Nothing here has been run against a real AWS account yet.** If a result differs from the guide, stop and find out why.
 
-## Open items before this can run
+## Setup prerequisites
 
 | Item | Why it matters |
 | --- | --- |
-| Sandbox account access and sign-in method | Steps 1.1 and 1.3 are incomplete |
-| Permission to create IAM roles, OIDC providers and VPCs | Terraform needs all three |
-| Internal source control | `foundation/` trusts only the github.com OIDC issuer, so CI cannot sign in to AWS from another server |
-| ArgoCD access to the internal repo | It needs network access and read-only credentials (phase 2) |
+| New AWS account with credits & CLI sign-in | 6-month Free plan (potentially extendable to 12 months — to confirm) or Paid plan with credits; verify EKS eligibility |
+| Permission to create IAM roles, OIDC providers, VPCs and EKS | Terraform needs all four |
+| Public GitHub repos (`myIDP` and `hello-service`) | `foundation/` trusts the `github.com` OIDC issuer using numeric owner/repo IDs; public repos need no ArgoCD read credentials |
 
-**Costs:** steps 1.1 to 1.7 cost almost nothing. From [step 1.8](#step-18-build-the-cluster-billing-starts) you pay about **$0.32/hour** until you [destroy the cluster](#step-110-destroy-the-cluster-end-of-every-session).
+**Costs:** steps 1.1 to 1.7 cost almost nothing. From [step 1.8](#step-18-build-the-cluster-billing-starts) you pay about **$0.32/hour per cluster** (~$0.64/hour if both `dev` and `prod` run at once) until you [destroy the cluster](#step-110-destroy-the-cluster-end-of-every-session). Phase 1 builds `myidp-dev` only.
 
 ## Which part builds what
 
 | Folder | Creates | Built in |
 | --- | --- | --- |
 | `bootstrap/foundation/` | ECR, GitHub OIDC access, budget alert | Step 1.6, once |
-| `bootstrap/cluster/` | VPC, subnets, EKS, nodes, ArgoCD | Step 1.8, every session |
+| `bootstrap/cluster/` | VPC, subnets, EKS, nodes, ArgoCD (per environment via Terraform workspaces `dev`, `prod`) | Step 1.8, every session |
 
 The VPC is **not** in `foundation/`, so do not look for it until step 1.8.
 
@@ -36,12 +33,12 @@ The VPC is **not** in `foundation/`, so do not look for it until step 1.8.
 
 # Phase 1: Bootstrap
 
-## Step 1.1: Get sandbox access
+## Step 1.1: Prepare your AWS account
 
-**Pending.** To be written once permission is granted. You need:
+Use the new AWS account with free/promotional credits (6 months initially, potentially extendable to 12 months — confirm plan terms and EKS availability before provisioning). You need:
 
-- The 12-digit sandbox account ID, without dashes.
-- The approved way to get CLI credentials. Never use root or put a key in this repo.
+- The 12-digit AWS account ID, without dashes.
+- An approved CLI credential method (e.g., IAM Identity Center / SSO). Never use root or commit a key to this repo.
 - Permission to create the resources listed in [Which part builds what](#which-part-builds-what).
 
 ## Step 1.2: Check your tools
@@ -67,22 +64,22 @@ env -u AWS_ACCESS_KEY_ID -u AWS_SECRET_ACCESS_KEY -u AWS_SESSION_TOKEN \
   aws sts get-caller-identity --profile myidp
 ```
 
-`Account` is the sandbox account ID. If not, stop.
+`Account` is your AWS account ID. If not, stop.
 
 ## Step 1.4: Create the service repo
 
-**Pending** the internal source control decision. You need the platform repo (this one) and a `hello-service` repo, both private or internal. **Never make either one public.**
+Create a **public** GitHub repository named `hello-service` under your GitHub account (the same owner as this public `myIDP` platform repo). **Never commit secrets, account IDs, real emails, API keys, or local `.tfvars`/`backend.hcl` files to either repo.**
 
 ## Step 1.5: Save your settings
 
-**1.5.a Create a settings file** outside the repo. Replace the two placeholder values **before** running it.
+**1.5.a Create a settings file** outside the repo. Replace the placeholder values **before** running it.
 
 ```bash
 cat > ~/.myidp.env <<'EOF'
 export AWS_ACCOUNT_ID="000000000000"        # <-- your 12-digit account ID
 export BUDGET_EMAIL="you@example.com"       # <-- a mailbox you read
-export GH_HOST="git.example.invalid"        # <-- internal Git server
-export PLATFORM_REPO_URL="https://git.example.invalid/group/myIDP.git"   # <-- this repo
+export GH_HOST="github.com"
+export PLATFORM_REPO_URL="https://github.com/<your-github-user>/myIDP.git"
 
 unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
 export AWS_PROFILE=myidp
@@ -141,15 +138,22 @@ budget_limit_usd = 25
 budget_email     = "$BUDGET_EMAIL"
 EOF
 
-cat > cluster/terraform.tfvars <<EOF
-aws_account_id = "$AWS_ACCOUNT_ID"
+cat > cluster/dev.tfvars <<EOF
+aws_account_id        = "$AWS_ACCOUNT_ID"
+environment           = "dev"
+vpc_cidr              = "10.20.0.0/16"
+public_subnet_cidrs   = ["10.20.0.0/20", "10.20.16.0/20"]
+database_subnet_cidrs = ["10.20.128.0/24", "10.20.129.0/24"]
+service_cidr          = "172.20.0.0/16"
 EOF
 ```
+
+When you are ready to build `myidp-prod`, copy `cluster/prod.tfvars.example` to `cluster/prod.tfvars` (it uses `10.21.0.0/16` and `172.21.0.0/16` so CIDRs never overlap).
 
 **Check:** every value is filled in, with no `000000000000` or `example.com`.
 
 ```bash
-cat backend.hcl foundation/terraform.tfvars cluster/terraform.tfvars
+cat backend.hcl foundation/terraform.tfvars cluster/dev.tfvars
 ```
 
 ## Step 1.6: Build the foundation (once)
@@ -213,15 +217,18 @@ aws service-quotas request-service-quota-increase --service-code ec2 --quota-cod
 
 **Check:** it prints `Wrote ... my-ip.auto.tfvars` with your public IP. If you use a VPN, keep it in the same state (on or off) for the whole session.
 
-**1.8.c Init, plan, apply.** The apply usually takes 15 to 20 minutes. Do not close the terminal.
+**1.8.c Init, select workspace, plan, apply.** Phase 1 builds `myidp-dev` only. The apply usually takes 15 to 20 minutes. Do not close the terminal.
 
 ```bash
 terraform -chdir=cluster init -backend-config=../backend.hcl
-terraform -chdir=cluster plan -out=cluster.tfplan
-terraform -chdir=cluster apply cluster.tfplan
+terraform -chdir=cluster workspace select -or-create dev
+terraform -chdir=cluster plan -var-file=dev.tfvars -out=dev.tfplan
+terraform -chdir=cluster apply dev.tfplan
 ```
 
 **Check:** the plan says `41 to add, 0 to change, 0 to destroy`, and the apply ends with `Apply complete!`
+
+To create `myidp-prod` later, switch to workspace `prod` and pass `-var-file=prod.tfvars`.
 
 **If the apply fails halfway,** some resources exist and are billing. Fix the cause and repeat plan and apply, or go to [step 1.10](#step-110-destroy-the-cluster-end-of-every-session).
 
@@ -230,7 +237,7 @@ terraform -chdir=cluster apply cluster.tfplan
 **1.9.a Network**
 
 ```bash
-VPC_ID="$(aws ec2 describe-vpcs --filters Name=tag:Name,Values=myidp-vpc --query 'Vpcs[0].VpcId' --output text)"
+VPC_ID="$(aws ec2 describe-vpcs --filters Name=tag:Name,Values=myidp-dev-vpc --query 'Vpcs[0].VpcId' --output text)"
 echo "$VPC_ID"
 
 aws ec2 describe-subnets --filters "Name=vpc-id,Values=$VPC_ID" --output table \
@@ -243,16 +250,16 @@ aws ec2 describe-nat-gateways --filter "Name=vpc-id,Values=$VPC_ID" --query 'Nat
 
 | Name | CIDR | PublicIP |
 | --- | --- | --- |
-| `myidp-public-1` | `10.20.0.0/20` | True |
-| `myidp-public-2` | `10.20.16.0/20` | True |
-| `myidp-database-1` | `10.20.128.0/24` | False |
-| `myidp-database-2` | `10.20.129.0/24` | False |
+| `myidp-dev-public-1` | `10.20.0.0/20` | True |
+| `myidp-dev-public-2` | `10.20.16.0/20` | True |
+| `myidp-dev-database-1` | `10.20.128.0/24` | False |
+| `myidp-dev-database-2` | `10.20.129.0/24` | False |
 
 **1.9.b EKS**
 
 ```bash
-aws eks describe-cluster --name myidp --query 'cluster.[status,version,resourcesVpcConfig.publicAccessCidrs]'
-aws eks list-addons --cluster-name myidp
+aws eks describe-cluster --name myidp-dev --query 'cluster.[status,version,resourcesVpcConfig.publicAccessCidrs]'
+aws eks list-addons --cluster-name myidp-dev
 ```
 
 **Check:** `ACTIVE`, `1.36`, only your own IP, and five add-ons.
@@ -260,13 +267,13 @@ aws eks list-addons --cluster-name myidp
 **1.9.c Connect kubectl**
 
 ```bash
-aws eks update-kubeconfig --name myidp --region eu-north-1 --profile myidp
+aws eks update-kubeconfig --name myidp-dev --region eu-north-1 --profile myidp
 kubectl config current-context
 kubectl get nodes
 kubectl get pods -A
 ```
 
-**Check:** the context ends in `cluster/myidp`, two nodes are `Ready`, and all pods are `Running` or `Completed`.
+**Check:** the context ends in `cluster/myidp-dev`, two nodes are `Ready`, and all pods are `Running` or `Completed`.
 
 **1.9.d Open ArgoCD**
 
@@ -295,10 +302,11 @@ kubectl get svc -A | grep LoadBalancer
 **1.10.b Destroy**
 
 ```bash
-terraform -chdir=cluster destroy
+terraform -chdir=cluster workspace select dev
+terraform -chdir=cluster destroy -var-file=dev.tfvars
 ```
 
-Read the list, then type `yes`. **Check:** `Destroy complete!`
+Read the list, then type `yes`. **Check:** `Destroy complete!` Repeat with workspace `prod` and `-var-file=prod.tfvars` if `myidp-prod` is running.
 
 **Never run `destroy` in `foundation/`** at the end of a session.
 
@@ -322,10 +330,11 @@ aws rds describe-db-instances --query 'DBInstances[].DBInstanceIdentifier'
 source ~/.myidp.env
 cd <path-to-this-repo>/bootstrap
 ./scripts/update-my-ip.sh
-terraform -chdir=cluster plan -out=cluster.tfplan
-terraform -chdir=cluster apply cluster.tfplan
-aws eks update-kubeconfig --name myidp --region eu-north-1 --profile myidp
-kubectl apply -f <path-to-this-repo>/apps-gitops/root.yaml     # after phase 2 is done
+terraform -chdir=cluster workspace select -or-create dev
+terraform -chdir=cluster plan -var-file=dev.tfvars -out=dev.tfplan
+terraform -chdir=cluster apply dev.tfplan
+aws eks update-kubeconfig --name myidp-dev --region eu-north-1 --profile myidp
+kubectl apply -f <path-to-this-repo>/apps-gitops/clusters/dev/root.yaml     # after phase 2 is done
 ```
 
 Finish with step 1.10.
@@ -347,20 +356,20 @@ Finish with step 1.10.
 
 # Phase 2: GitOps
 
-Needs a running cluster (steps 1.8 and 1.9). ArgoCD is already installed. Here you tell it to follow your Git repo.
+Needs a running `myidp-dev` cluster (steps 1.8 and 1.9). ArgoCD is already installed. Here you tell it to follow your public Git repo.
 
 ## Step 2.1: Create the files
 
 ```bash
 source ~/.myidp.env
 cd <path-to-this-repo>
-mkdir -p apps-gitops/platform policies/network
+mkdir -p apps-gitops/clusters/dev policies/network
 ```
 
-**2.1.a Root app:** ArgoCD follows everything in `apps-gitops/platform/`.
+**2.1.a Root app for `myidp-dev`:** ArgoCD follows everything in `apps-gitops/clusters/dev/`.
 
 ```bash
-cat > apps-gitops/root.yaml <<EOF
+cat > apps-gitops/clusters/dev/root.yaml <<EOF
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -371,7 +380,7 @@ spec:
   source:
     repoURL: $PLATFORM_REPO_URL
     targetRevision: main
-    path: apps-gitops/platform
+    path: apps-gitops/clusters/dev
   destination:
     server: https://kubernetes.default.svc
     namespace: argocd
@@ -380,20 +389,14 @@ spec:
 EOF
 ```
 
-**2.1.b Namespaces:** `Prune=false` stops a bad commit from deleting them.
+**2.1.b Namespace:** `Prune=false` stops a bad commit from deleting it.
 
 ```bash
-cat > apps-gitops/platform/namespaces.yaml <<'EOF'
+cat > apps-gitops/clusters/dev/namespaces.yaml <<'EOF'
 apiVersion: v1
 kind: Namespace
 metadata:
   name: dev
-  annotations: { argocd.argoproj.io/sync-options: Prune=false }
----
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: prod
   annotations: { argocd.argoproj.io/sync-options: Prune=false }
 EOF
 ```
@@ -401,7 +404,7 @@ EOF
 **2.1.c Network policies app**
 
 ```bash
-cat > apps-gitops/platform/network-policies.yaml <<EOF
+cat > apps-gitops/clusters/dev/network-policies.yaml <<EOF
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -413,6 +416,8 @@ spec:
     repoURL: $PLATFORM_REPO_URL
     targetRevision: main
     path: policies/network
+    directory:
+      include: dev.yaml
   destination:
     server: https://kubernetes.default.svc
   syncPolicy:
@@ -424,23 +429,23 @@ EOF
 
 ```bash
 awk '/^# 1\. Nothing may/{p=1} /^```/{p=0} p' network.md > policies/network/dev.yaml
-sed 's/namespace: dev/namespace: prod/; s/ dev / prod /g' policies/network/dev.yaml > policies/network/prod.yaml
 ```
 
-**Check:** both lines print `4`.
+**Check:** prints `4`.
 
 ```bash
-grep -c 'namespace: dev'  policies/network/dev.yaml
-grep -c 'namespace: prod' policies/network/prod.yaml
+grep -c 'namespace: dev' policies/network/dev.yaml
 ```
+
+When adding `myidp-prod`, mirror these files under `apps-gitops/clusters/prod/` and add `policies/network/prod.yaml` with `prod` DB subnets (`10.21.128.0/24`, `10.21.129.0/24`).
 
 ## Step 2.2: Push the files
 
-ArgoCD reads the Git server, not your laptop.
+ArgoCD reads GitHub, not your laptop.
 
 ```bash
 git add apps-gitops policies
-git commit -m "Add ArgoCD root app and network policies"
+git commit -m "Add ArgoCD dev root app and network policies"
 git push
 ```
 
@@ -449,18 +454,17 @@ git push
 This is the only manifest you apply by hand. Repeat it for each new cluster.
 
 ```bash
-kubectl apply -f apps-gitops/root.yaml
+kubectl apply -f apps-gitops/clusters/dev/root.yaml
 ```
 
-**Check:** within a few minutes, `root` and `network-policies` are both `Synced` and `Healthy`, and there are four policies in each namespace.
+**Check:** within a few minutes, `root` and `network-policies` are both `Synced` and `Healthy`, and there are four policies in `dev`.
 
 ```bash
 kubectl get applications -n argocd
 kubectl get networkpolicy -n dev
-kubectl get networkpolicy -n prod
 ```
 
-If one stays `Unknown`, run `kubectl describe application <name> -n argocd`. The usual cause is missing repo credentials or a wrong URL.
+If one stays `Unknown`, run `kubectl describe application <name> -n argocd`. The usual cause is a wrong repo URL or branch name.
 
 ## Step 2.4: Prove the network policies work
 
@@ -470,11 +474,13 @@ kubectl expose deployment web -n dev --port=8080
 kubectl rollout status deployment/web -n dev
 
 # From dev: must print an HTML page
-kubectl run probe -n dev  --rm -i --restart=Never --image=busybox:1.37 -- wget -qO- -T 3 http://web.dev:8080
+kubectl run probe -n dev --rm -i --restart=Never --image=busybox:1.37 -- wget -qO- -T 3 http://web.dev:8080
 
-# From prod: must FAIL with a timeout
-kubectl run probe -n prod --rm -i --restart=Never --image=busybox:1.37 -- wget -qO- -T 3 http://web.dev:8080
+# From another namespace in the same cluster: must FAIL with a timeout
+kubectl create namespace other
+kubectl run probe -n other --rm -i --restart=Never --image=busybox:1.37 -- wget -qO- -T 3 http://web.dev:8080
 
+kubectl delete namespace other
 kubectl delete deployment,service web -n dev
 ```
 
@@ -501,7 +507,7 @@ These need code that is not in the repo yet. Write the exact commands for a phas
 | 3.1 | Add a small web app, tests and a `Dockerfile` to `hello-service` | It runs locally with `docker run` |
 | 3.2 | Add a pull request workflow: tests and lint | A test PR shows a green check |
 | 3.3 | Add a build workflow on `main`: assume the OIDC role, build, scan, push `sha-<commit>` | The image is in ECR, with no AWS keys stored in GitHub |
-| 3.4 | Create the shared Helm chart in `charts/service/`, add `values.yaml` under `apps-gitops/dev/hello-service/` and `apps-gitops/prod/hello-service/`, and add an ApplicationSet in `apps-gitops/platform/` that creates one app per folder | ArgoCD lists both apps |
+| 3.4 | Create the shared Helm chart in `charts/service/`, add `values.yaml` under `apps-gitops/dev/hello-service/` and `apps-gitops/prod/hello-service/`, and add an ApplicationSet per cluster under `apps-gitops/clusters/<env>/` | Each cluster's ArgoCD lists its app |
 | 3.5 | Create a GitHub App limited to `myIDP`, with write access to contents and pull requests | A workflow can open a PR in `myIDP` |
 | 3.6 | Open the `dev` digest PR from CI, with auto-merge after checks | A push to `main` reaches `dev` by itself |
 | 3.7 | Open the `prod` PR with the same digest and merge it by hand | `dev` and `prod` run the same digest |
@@ -525,7 +531,7 @@ These need code that is not in the repo yet. Write the exact commands for a phas
 | --- | --- | --- |
 | 5.1 | Install Crossplane through ArgoCD | Its pods are running |
 | 5.2 | Install the community S3 provider, with service account `provider-aws` | The provider is `Healthy` |
-| 5.3 | Add an XRD and Composition for a bucket named `myidp-app-*` | A PR creates the bucket |
+| 5.3 | Add an XRD and Composition for a bucket named `myidp-<env>-app-*` | A PR creates the bucket |
 | 5.4 | Delete the test bucket through Git | It is gone from AWS |
 | 5.5 | Install External Secrets Operator, with service account `external-secrets` | A test parameter under `/myidp/dev/` becomes a Kubernetes Secret |
 | 5.6 | Add the RDS provider, XRD and Composition, using the subnet group and security group from Terraform | An app labelled `db-access=true` connects |

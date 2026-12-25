@@ -1,6 +1,6 @@
 # Network Design
 
-How traffic moves in the IDP: the VPC, subnets, routing, security groups, the Kubernetes networks and network policies. The Terraform is in [`bootstrap/cluster/`](bootstrap/cluster/network.tf). **Nothing has been deployed yet.**
+How traffic moves in the IDP: the VPC, subnets, routing, security groups, the Kubernetes networks and network policies. The parameterized Terraform is in [`bootstrap/cluster/`](bootstrap/cluster/network.tf), creating two isolated clusters (`myidp-dev` and `myidp-prod`) with non-overlapping address ranges. Phase 1 builds `myidp-dev` only. **Nothing has been deployed yet.**
 
 ## 1. Overview
 
@@ -12,7 +12,7 @@ flowchart TB
     subgraph aws["AWS account, eu-north-1"]
         cp["EKS control plane<br/>in an AWS-managed VPC"]
 
-        subgraph vpc["VPC 10.20.0.0/16"]
+        subgraph vpc["VPC 10.20.0.0/16 (dev) or 10.21.0.0/16 (prod)"]
             igw["Internet gateway"]
             s3ep["S3 gateway endpoint"]
 
@@ -38,15 +38,16 @@ flowchart TB
 
 ## 2. Address Plan
 
-| Network | Range | Used by | Exists in |
-| --- | --- | --- | --- |
-| VPC | `10.20.0.0/16` | Everything in AWS | AWS |
-| Public subnet 1 | `10.20.0.0/20` | Nodes, pods, control plane interfaces | First zone |
-| Public subnet 2 | `10.20.16.0/20` | Nodes, pods, control plane interfaces | Second zone |
-| Private subnet 1 | `10.20.128.0/24` | RDS | First zone |
-| Private subnet 2 | `10.20.129.0/24` | RDS | Second zone |
-| Kubernetes services | `172.20.0.0/16` | Service virtual IPs | Inside the cluster only |
+| Network | `myidp-dev` | `myidp-prod` | Used by | Exists in |
+| --- | --- | --- | --- | --- |
+| VPC | `10.20.0.0/16` | `10.21.0.0/16` | Everything in AWS for that cluster | AWS |
+| Public subnet 1 | `10.20.0.0/20` | `10.21.0.0/20` | Nodes, pods, control plane interfaces | First zone |
+| Public subnet 2 | `10.20.16.0/20` | `10.21.16.0/20` | Nodes, pods, control plane interfaces | Second zone |
+| Private subnet 1 | `10.20.128.0/24` | `10.21.128.0/24` | RDS | First zone |
+| Private subnet 2 | `10.20.129.0/24` | `10.21.129.0/24` | RDS | Second zone |
+| Kubernetes services | `172.20.0.0/16` | `172.21.0.0/16` | Service virtual IPs | Inside the cluster only |
 
+- Ranges do not overlap between `dev` and `prod` (leaving the door open for VPC peering later if ever needed).
 - A `/20` has 4,091 usable addresses and a `/24` has 251. AWS reserves five in each subnet.
 - Two zones are required by both EKS and RDS, even for a single database.
 - The service range must not overlap the VPC, and cannot change after the cluster is created.
@@ -71,10 +72,10 @@ Every route table has a `local` route for the whole VPC, added by AWS. It is why
 
 | Route table | Destination | Target |
 | --- | --- | --- |
-| `myidp-public` | `10.20.0.0/16` | `local` |
+| `myidp-<env>-public` | VPC CIDR (`10.20.0.0/16` or `10.21.0.0/16`) | `local` |
 | | `0.0.0.0/0` | Internet gateway |
 | | S3 address list | S3 gateway endpoint (free) |
-| `myidp-database` | `10.20.0.0/16` | `local` |
+| `myidp-<env>-database` | VPC CIDR | `local` |
 
 The S3 endpoint keeps image layer downloads inside AWS, since ECR stores layers in S3.
 
@@ -85,7 +86,7 @@ A route gives a path; a security group gives permission. Security groups are **s
 | Security group | Attached to | Inbound | Outbound |
 | --- | --- | --- | --- |
 | EKS cluster group (created by EKS) | Nodes, pods, control plane interfaces | Only from itself | All |
-| `myidp-database` | RDS | TCP 5432 from the cluster group | None needed |
+| `myidp-<env>-database` | RDS | TCP 5432 from the cluster group | None needed |
 | VPC default | Nothing | All rules removed | All rules removed |
 
 **Network ACLs** stay at the AWS default (allow all). They are stateless, so custom rules would need return ports opened by hand, for little benefit here.
@@ -102,7 +103,7 @@ A route gives a path; a security group gives permission. Security groups are **s
 | Your laptop | Cluster API | Your IP only | Public API endpoint |
 | Nodes | Cluster API | Yes | Private endpoint, inside the VPC |
 
-**When your IP changes,** run `./scripts/update-my-ip.sh --apply` from [`bootstrap/`](bootstrap/README.md).
+**When your IP changes,** run `./scripts/update-my-ip.sh --apply` from [`bootstrap/`](bootstrap/README.md) (add `CLUSTER_ENV=prod` to update `myidp-prod`).
 
 ## 7. Pod and Service Networking
 
@@ -122,7 +123,7 @@ A route gives a path; a security group gives permission. Security groups are **s
 
 ## 8. Network Policies
 
-By default every pod can reach every other pod. `dev` and `prod` share a cluster, so policies are what separate them.
+By default every pod can reach every other pod. `dev` and `prod` are already separated into **two clusters** (`myidp-dev` and `myidp-prod`), so network policies isolate namespaces *within* each cluster (for example, keeping `dev` or `prod` apps separated from `backstage`, `monitoring`, or other namespaces).
 
 ### Terraform once, Git for every change
 
@@ -138,7 +139,7 @@ The cluster is destroyed after each session, so each new one needs `terraform ap
 
 ### Starter policies
 
-These go in `policies/network/` in the platform repo. They are shown for `dev`; repeat them for `prod` with `namespace: prod`.
+These go in `policies/network/` in the platform repo (`dev.yaml` synced only to `myidp-dev`, `prod.yaml` synced only to `myidp-prod`). They are shown for `dev`; repeat them for `prod` with `namespace: prod` and the `prod` DB subnets (`10.21.128.0/24`, `10.21.129.0/24`).
 
 ```yaml
 # 1. Nothing may connect into dev unless another rule allows it.
@@ -200,13 +201,15 @@ spec:
 
 ### Check it works on the cluster
 
-With an app listening on Service `web` in `dev`, this request from `prod` should time out:
+With an app listening on Service `web` in `dev` (on `myidp-dev`), a request from another namespace such as `other` should time out:
 
 ```bash
-kubectl run probe -n prod --rm -i --restart=Never --image=busybox:1.37 -- wget -qO- -T 3 http://web.dev:8080
+kubectl create namespace other
+kubectl run probe -n other --rm -i --restart=Never --image=busybox:1.37 -- wget -qO- -T 3 http://web.dev:8080
+kubectl delete namespace other
 ```
 
-The same command with `-n dev` should succeed.
+The same probe with `-n dev` should succeed.
 
 ## 9. Platform Component Access
 
@@ -233,7 +236,7 @@ The **running Backstage app does not need access to ECR.** Its image is pushed b
 | Kubernetes API | `172.20.0.1`, with a read-only service account |
 | Its Postgres | Inside the `backstage` namespace |
 
-No policy blocks these, because only `dev` and `prod` deny incoming traffic. You reach Backstage itself with `kubectl port-forward`.
+No policy blocks these, because only each cluster's app namespace (`dev` on `myidp-dev`, `prod` on `myidp-prod`) denies incoming traffic. You reach Backstage itself with `kubectl port-forward`.
 
 ### Prometheus metrics
 

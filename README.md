@@ -8,7 +8,7 @@ The architecture treats Backstage as the self-service front door, GitHub Actions
 
 - **Purpose:** conceptual proof only, not production.
 - **Source control:** public repository. No secrets, account details, API keys, etc.
-- **AWS:** `eu-north-1` and two EKS clusters, `dev` and `prod`, in a sandbox account. Phase 1 only dev cluster that can be teared down easily to control cost. 
+- **AWS:** `eu-north-1` and two EKS clusters, `myidp-dev` and `myidp-prod`, in a new AWS account with free/promotional credits (6 months initially, potentially extendable to 12 months — to confirm). Phase 1 runs only the `dev` cluster, torn down between sessions to control cost.
 - **Status:** design and reference code only. Nothing is implemented or deployed yet.
 - **Cost rule:** Preferrably open source or free to use tools. EKS and a small AWS budget are accepted; see [Cost & Licensing](#5-cost--licensing).
 
@@ -19,20 +19,20 @@ These are the defaults in [`bootstrap/`](bootstrap/README.md). See [Network Desi
 | Area | Decision |
 | --- | --- |
 | Region | `eu-north-1` (Stockholm) |
-| VPC | `myidp-vpc`, `10.20.0.0/16`, two Availability Zones, no NAT gateway |
-| Public subnets (nodes) | `10.20.0.0/20`, `10.20.16.0/20` |
-| Private subnets (RDS) | `10.20.128.0/24`, `10.20.129.0/24`, no internet route |
-| Kubernetes service range | `172.20.0.0/16` |
+| VPC | `myidp-dev-vpc` (`10.20.0.0/16`) and `myidp-prod-vpc` (`10.21.0.0/16`), two Availability Zones each, no NAT gateway |
+| Public subnets (nodes) | `10.20.0.0/20`, `10.20.16.0/20` (`dev`); `10.21.0.0/20`, `10.21.16.0/20` (`prod`) |
+| Private subnets (RDS) | `10.20.128.0/24`, `10.20.129.0/24` (`dev`); `10.21.128.0/24`, `10.21.129.0/24` (`prod`), no internet route |
+| Kubernetes service range | `172.20.0.0/16` (`dev`); `172.21.0.0/16` (`prod`) |
 | Network ACLs | AWS default (allow all); security groups control access |
 | Security groups | Nodes: nothing inbound from the internet. RDS: port 5432 from nodes only |
-| EKS cluster | `myidp`, Kubernetes 1.36, 2 × `m7i-flex.large`, 30 GB disk each |
+| EKS clusters | `myidp-dev` and `myidp-prod` (Phase 1: `dev` only), Kubernetes 1.36, 2 × `m7i-flex.large`, 30 GB disk each |
 | Cluster API access | Private, plus public from your current IP only, set by [`update-my-ip.sh`](bootstrap/scripts/update-my-ip.sh) |
-| Network policies | Enforced by the VPC CNI; `dev` and `prod` deny incoming traffic from other namespaces |
+| Network policies | Enforced by the VPC CNI; app namespaces (`dev` on `myidp-dev`, `prod` on `myidp-prod`) deny incoming traffic from other namespaces |
 | Platform namespaces | `argocd`, `crossplane-system`, `kyverno`, `external-secrets`, `monitoring`, `backstage` |
-| App namespaces | `dev`, `prod` |
+| App namespaces | `dev` (on `myidp-dev`), `prod` (on `myidp-prod`) |
 | ECR repositories | `myidp/<service>` |
-| Secrets path | `/myidp/<env>/<service>/<key>` |
-| App AWS resources | Names start with `myidp-app-`; Crossplane cannot touch anything else |
+| Secrets path | `/myidp/<env>/<service>/<key>` (each cluster can read only its own `<env>`) |
+| App AWS resources | Names start with `myidp-<env>-app-`; each cluster's Crossplane cannot touch anything else |
 | State bucket | `myidp-tfstate-<account-id>` |
 | Tags | `Project`, `Environment`, `Owner`, `ManagedBy`, `Stack` |
 | Budget alert | $25/month, counted before credits |
@@ -63,7 +63,7 @@ flowchart TD
     tf["0. Terraform bootstrap<br/>VPC, EKS, ECR, OIDC, IAM, ArgoCD"]
     ecr[("Amazon ECR<br/>image and signature")]
 
-    subgraph eks["EKS cluster"]
+    subgraph eks["EKS cluster (myidp-dev / myidp-prod)"]
         argo["ArgoCD"]
         xp["5. Crossplane"]
         kyv{"6. Kyverno<br/>signed by our workflow?"}
@@ -101,7 +101,7 @@ flowchart TD
 
 The numbers match the steps below. Step 8 (rollback and retire) is left out of the diagram to keep it readable.
 
-0. **Bootstrap (Terraform, run by hand):** Creates the VPC, EKS cluster, ECR repositories, GitHub OIDC provider, and IAM roles, then installs ArgoCD. An ArgoCD root app installs everything else from Git. Crossplane never manages the cluster it runs on.
+0. **Bootstrap (Terraform, run by hand):** Creates the VPC, EKS cluster (`myidp-dev` or `myidp-prod`), ECR repositories, GitHub OIDC provider, and IAM roles, then installs ArgoCD. A per-cluster ArgoCD root app installs everything else from Git. Crossplane never manages the cluster it runs on.
 1. **Scaffold (Backstage):** Developers pick an app or infra Software Template. Backstage creates the service repo and opens PRs in the platform repo for infrastructure (Crossplane composite resources) and deployment (ArgoCD manifests).
 2. **CI & Policy Gate (GitHub Actions + OPA):** Pull requests run unit tests, lint, and OPA (via Conftest / Rego) against Kubernetes manifests, Crossplane XRs, and CI/workflow metadata.
 3. **Build, Scan, Push & Sign (ECR):** On merge to main, Actions authenticates via OIDC (no static AWS keys), builds an immutable digest-tagged image, scans it, pushes to Amazon ECR, and attaches provenance/signatures (e.g., Cosign/SLSA).
@@ -131,7 +131,7 @@ Application CI needs to write to another repo, which the built-in `GITHUB_TOKEN`
 
 ### A. Bootstrap (Terraform)
 
-- **Two stacks:** `foundation/` holds what must survive (ECR, GitHub OIDC access, budget alert). `cluster/` holds what is destroyed after each session (VPC, EKS, ArgoCD). See the [runbook](bootstrap/README.md).
+- **Two stacks:** `foundation/` holds what must survive (ECR, GitHub OIDC access, budget alert). `cluster/` is a parameterized stack deployed via Terraform workspaces (`dev`, `prod`) into separate VPCs and EKS clusters (`myidp-dev`, `myidp-prod`) that can be destroyed after each session. See the [runbook](bootstrap/README.md).
 - **State:** Keep it in a private, versioned S3 bucket, created once before the first run. Use Terraform 1.11+ with S3 locking; DynamoDB-based locking is deprecated.
 
   ```hcl
@@ -234,8 +234,11 @@ platform/                       # Platform repo
 ├── infra-gitops/               # Crossplane XRs (env-scoped)
 │   └── <env>/<service>/
 └── apps-gitops/                # ArgoCD Applications / ApplicationSets + digests
-    ├── root.yaml               # Root app, applied by hand once per cluster
-    ├── platform/               # Synced by the root app: namespaces, platform tools, observability
+    ├── clusters/
+    │   └── <env>/
+    │       ├── root.yaml       # Root app for myidp-<env>, applied by hand once per cluster
+    │       └── ...             # Cluster-scoped apps (namespaces, network policies, app sets)
+    ├── platform/               # Shared platform tools and observability manifests
     └── <env>/<service>/
         └── values.yaml         # Settings, image digest, the app's alerts and dashboard
 
@@ -335,16 +338,16 @@ test_missing_spec if count(rds.deny) == 2 with input as {"kind": "XPostgreSQLIns
 
 ### Estimate
 
-About **$0.32/hour** without RDS: control plane $0.10, two nodes $0.20, public IPs $0.01, and disks about $0.01.
+About **$0.32/hour per cluster** without RDS (about **$0.64/hour** if both `dev` and `prod` run at the same time): control plane $0.10, two nodes $0.20, public IPs $0.01, and disks about $0.01.
 
-| Usage | Approximate cost |
+| Usage (single cluster) | Approximate cost |
 | --- | --- |
 | 40 hours/month | $13/month |
 | Always on | $234/month |
 | $25 budget | 78 hours |
 | $100 of AWS credits | 310 hours |
 
-**Account plan:** new accounts get $100 in credits. Up to $100 more is [earned by completing activities](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier-plans-activities.html), not paid out after a waiting period. The [Free plan](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier-plans.html) closes the account after six months or when credits run out, and it is unconfirmed whether it allows EKS. Use the Paid plan with a budget alert.
+**Account plan:** new accounts get $100 in credits. Up to $100 more is [earned by completing activities](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier-plans-activities.html), not paid out after a waiting period. The [Free plan](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/free-tier-plans.html) normally runs for six months (potentially extendable to 12 months — to be confirmed) or until credits run out, and it is unconfirmed whether it allows EKS. Confirm the plan terms or use the Paid plan with the pre-credit budget alert.
 
 ## 6. Roadmap
 

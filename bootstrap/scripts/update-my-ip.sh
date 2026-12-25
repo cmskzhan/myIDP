@@ -4,6 +4,7 @@
 #   update-my-ip.sh           Write cluster/my-ip.auto.tfvars only.
 #   update-my-ip.sh --apply   Also update the running cluster.
 #
+# Use CLUSTER_ENV=prod to target myidp-prod (defaults to dev / myidp-dev).
 # Use --apply when your IP changes while the cluster is running. Terraform cannot
 # do it alone: it must reach the cluster to read ArgoCD, and the old IP blocks it.
 #
@@ -13,7 +14,8 @@ set -euo pipefail
 
 profile="${AWS_PROFILE_NAME:-myidp}"
 region="${AWS_REGION_NAME:-eu-north-1}"
-cluster="${CLUSTER_NAME:-myidp}"
+cluster_env="${CLUSTER_ENV:-dev}"
+cluster="${CLUSTER_NAME:-myidp-${cluster_env}}"
 cluster_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../cluster" && pwd)"
 
 die() { echo "Error: $*" >&2; exit 1; }
@@ -47,9 +49,11 @@ echo "Wrote $cluster_dir/my-ip.auto.tfvars: $cidrs"
 $apply || exit 0
 
 # Check the account before changing anything.
+tfvars_file="$cluster_dir/${cluster_env}.tfvars"
+[[ -f "$tfvars_file" ]] || tfvars_file="$cluster_dir/terraform.tfvars"
 expected="$(sed -nE 's/^[[:space:]]*aws_account_id[[:space:]]*=[[:space:]]*"([0-9]{12})".*/\1/p' \
-  "$cluster_dir/terraform.tfvars" 2>/dev/null || true)"
-[[ -n "$expected" ]] || die "aws_account_id not found in $cluster_dir/terraform.tfvars"
+  "$tfvars_file" 2>/dev/null || true)"
+[[ -n "$expected" ]] || die "aws_account_id not found in $tfvars_file"
 actual="$(aws sts get-caller-identity --profile "$profile" --query Account --output text)"
 [[ "$actual" == "$expected" ]] || die "profile '$profile' is not for the account in terraform.tfvars"
 

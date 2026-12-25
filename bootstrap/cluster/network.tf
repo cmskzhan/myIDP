@@ -15,7 +15,7 @@ resource "aws_vpc" "this" {
   enable_dns_support   = true
   enable_dns_hostnames = true
 
-  tags = { Name = "${var.project}-vpc" }
+  tags = { Name = "${local.name}-vpc" }
 }
 
 # Remove all rules from the default security group so nothing relies on it.
@@ -26,7 +26,7 @@ resource "aws_default_security_group" "this" {
 resource "aws_internet_gateway" "this" {
   vpc_id = aws_vpc.this.id
 
-  tags = { Name = "${var.project}-igw" }
+  tags = { Name = "${local.name}-igw" }
 }
 
 # --- Public subnets: nodes --------------------------------------------------------
@@ -40,7 +40,7 @@ resource "aws_subnet" "public" {
   map_public_ip_on_launch = true
 
   tags = {
-    Name                     = "${var.project}-public-${count.index + 1}"
+    Name                     = "${local.name}-public-${count.index + 1}"
     "kubernetes.io/role/elb" = "1"
   }
 }
@@ -53,7 +53,7 @@ resource "aws_route_table" "public" {
     gateway_id = aws_internet_gateway.this.id
   }
 
-  tags = { Name = "${var.project}-public" }
+  tags = { Name = "${local.name}-public" }
 }
 
 resource "aws_route_table_association" "public" {
@@ -72,13 +72,13 @@ resource "aws_subnet" "database" {
   cidr_block        = var.database_subnet_cidrs[count.index]
   availability_zone = data.aws_availability_zones.available.names[count.index]
 
-  tags = { Name = "${var.project}-database-${count.index + 1}" }
+  tags = { Name = "${local.name}-database-${count.index + 1}" }
 }
 
 resource "aws_route_table" "database" {
   vpc_id = aws_vpc.this.id
 
-  tags = { Name = "${var.project}-database" }
+  tags = { Name = "${local.name}-database" }
 }
 
 resource "aws_route_table_association" "database" {
@@ -89,16 +89,16 @@ resource "aws_route_table_association" "database" {
 }
 
 resource "aws_db_subnet_group" "this" {
-  name       = "${var.project}-database"
+  name       = "${local.name}-database"
   subnet_ids = aws_subnet.database[*].id
 }
 
 resource "aws_security_group" "database" {
-  name        = "${var.project}-database"
+  name        = "${local.name}-database"
   description = "PostgreSQL access from cluster nodes only"
   vpc_id      = aws_vpc.this.id
 
-  tags = { Name = "${var.project}-database" }
+  tags = { Name = "${local.name}-database" }
 }
 
 resource "aws_vpc_security_group_ingress_rule" "database_from_nodes" {
@@ -118,5 +118,5 @@ resource "aws_vpc_endpoint" "s3" {
   vpc_endpoint_type = "Gateway"
   route_table_ids   = [aws_route_table.public.id]
 
-  tags = { Name = "${var.project}-s3" }
+  tags = { Name = "${local.name}-s3" }
 }

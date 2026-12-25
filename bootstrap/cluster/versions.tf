@@ -13,6 +13,7 @@ terraform {
   }
 
   # Bucket, region and profile come from backend.hcl.
+  # Separate Terraform workspaces (dev, prod) isolate state per cluster.
   backend "s3" {
     key          = "cluster/terraform.tfstate"
     use_lockfile = true
@@ -50,9 +51,11 @@ provider "helm" {
 }
 
 locals {
+  name = "${var.project}-${var.environment}"
+
   tags = {
     Project     = var.project
-    Environment = "shared"
+    Environment = var.environment
     Owner       = var.owner
     ManagedBy   = "terraform"
     Stack       = "cluster"

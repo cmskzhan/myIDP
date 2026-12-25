@@ -1,0 +1,10 @@
+# Copy to prod.tfvars (ignored by git) and replace the placeholder.
+# api_allowed_cidrs is written to my-ip.auto.tfvars by scripts/update-my-ip.sh.
+
+aws_account_id = "000000000000"
+environment    = "prod"
+
+vpc_cidr              = "10.21.0.0/16"
+public_subnet_cidrs   = ["10.21.0.0/20", "10.21.16.0/20"]
+database_subnet_cidrs = ["10.21.128.0/24", "10.21.129.0/24"]
+service_cidr          = "172.21.0.0/16"

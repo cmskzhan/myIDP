@@ -1,7 +1,7 @@
 # --- Cluster and nodes --------------------------------------------------------------
 
 resource "aws_iam_role" "cluster" {
-  name = "${var.project}-cluster"
+  name = "${local.name}-cluster"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -19,7 +19,7 @@ resource "aws_iam_role_policy_attachment" "cluster" {
 }
 
 resource "aws_iam_role" "node" {
-  name = "${var.project}-node"
+  name = "${local.name}-node"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -47,7 +47,7 @@ resource "aws_iam_role_policy_attachment" "node" {
 resource "aws_iam_role" "pod" {
   for_each = toset(["ebs-csi", "external-secrets", "crossplane"])
 
-  name = "${var.project}-${each.value}"
+  name = "${local.name}-${each.value}"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -82,7 +82,7 @@ resource "aws_eks_pod_identity_association" "this" {
   role_arn        = aws_iam_role.pod[each.key].arn
 }
 
-# --- External Secrets: read /myidp/* from Parameter Store --------------------------------
+# --- External Secrets: read /myidp/<env>/* from Parameter Store -------------------------
 
 data "aws_iam_policy_document" "external_secrets" {
   statement {
@@ -92,7 +92,7 @@ data "aws_iam_policy_document" "external_secrets" {
       "ssm:GetParameters",
       "ssm:GetParametersByPath",
     ]
-    resources = ["arn:aws:ssm:${var.region}:${var.aws_account_id}:parameter/${var.project}/*"]
+    resources = ["arn:aws:ssm:${var.region}:${var.aws_account_id}:parameter/${var.project}/${var.environment}/*"]
   }
 
   statement {
@@ -108,10 +108,10 @@ resource "aws_iam_role_policy" "external_secrets" {
   policy = data.aws_iam_policy_document.external_secrets.json
 }
 
-# --- Crossplane: manages only resources named myidp-app-* --------------------------------
+# --- Crossplane: manages only resources named myidp-<env>-app-* -------------------------
 
 locals {
-  app_prefix = "${var.project}-app-"
+  app_prefix = "${local.name}-app-"
   app_roles  = "arn:aws:iam::${var.aws_account_id}:role/${local.app_prefix}*"
 }
 
@@ -133,12 +133,15 @@ data "aws_iam_policy_document" "app_boundary" {
 }
 
 resource "aws_iam_policy" "app_boundary" {
-  name        = "${var.project}-boundary"
-  description = "Permissions boundary for roles created by Crossplane"
+  name        = "${local.name}-boundary"
+  description = "Permissions boundary for roles created by Crossplane in ${var.environment}"
   policy      = data.aws_iam_policy_document.app_boundary.json
 }
 
 data "aws_iam_policy_document" "crossplane" {
+  # Bucket-level ARN covers bucket lifecycle and configuration. Add /* only if
+  # Crossplane itself manages objects inside buckets (app roles already have /*
+  # via app_boundary).
   statement {
     sid       = "AppBuckets"
     actions   = ["s3:*"]

@@ -1,5 +1,5 @@
 # Terraform installs ArgoCD only. ArgoCD then installs everything else from Git,
-# through a root app added in roadmap step 2, once the platform repo exists.
+# through a per-cluster root app added in roadmap step 2, once the platform repo exists.
 
 resource "helm_release" "argocd" {
   name             = "argocd"

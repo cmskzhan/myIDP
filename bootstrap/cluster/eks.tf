@@ -1,5 +1,5 @@
 resource "aws_eks_cluster" "this" {
-  name     = var.project
+  name     = local.name
   version  = var.kubernetes_version
   role_arn = aws_iam_role.cluster.arn
 
@@ -34,7 +34,7 @@ resource "aws_eks_cluster" "this" {
 # --- Nodes ------------------------------------------------------------------------
 
 resource "aws_launch_template" "node" {
-  name_prefix = "${var.project}-node-"
+  name_prefix = "${local.name}-node-"
 
   block_device_mappings {
     device_name = "/dev/xvda"
@@ -58,7 +58,7 @@ resource "aws_launch_template" "node" {
 
     content {
       resource_type = tag_specifications.value
-      tags          = merge(local.tags, { Name = "${var.project}-node" })
+      tags          = merge(local.tags, { Name = "${local.name}-node" })
     }
   }
 }

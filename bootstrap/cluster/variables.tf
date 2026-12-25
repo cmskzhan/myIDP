@@ -1,5 +1,16 @@
+variable "environment" {
+  description = "Cluster environment (dev or prod)."
+  type        = string
+  default     = "dev"
+
+  validation {
+    condition     = contains(["dev", "prod"], var.environment)
+    error_message = "environment must be dev or prod."
+  }
+}
+
 variable "project" {
-  description = "Name prefix for all resources, and the cluster name."
+  description = "Name prefix for all resources."
   type        = string
   default     = "myidp"
 }
@@ -46,8 +57,9 @@ variable "api_allowed_cidrs" {
 # --- Network --------------------------------------------------------------------
 
 variable "vpc_cidr" {
-  type    = string
-  default = "10.20.0.0/16"
+  description = "VPC CIDR block. Must not overlap between dev and prod clusters."
+  type        = string
+  default     = "10.20.0.0/16"
 }
 
 variable "public_subnet_cidrs" {
@@ -63,7 +75,7 @@ variable "database_subnet_cidrs" {
 }
 
 variable "service_cidr" {
-  description = "Kubernetes service range. Must not overlap the VPC."
+  description = "Kubernetes service range. Must not overlap the VPC or the other cluster."
   type        = string
   default     = "172.20.0.0/16"
 }

@@ -6,7 +6,8 @@ The [roadmap](README.md#6-roadmap) as exact steps. Do them in order, and do not 
 | --- | --- |
 | [1. Bootstrap](#phase-1-bootstrap) | Exact commands |
 | [2. GitOps](#phase-2-gitops) | Exact commands |
-| [3 to 7](#phases-3-to-7-still-to-build) | Ordered tasks only; the code for them is not written yet |
+| [3. First service](#phase-3-first-service) | App design, repo layout, credentials & steps (code to be written) |
+| [4 to 7](#phases-4-to-7-still-to-build) | Ordered tasks only; the code for them is not written yet |
 
 **Nothing here has been run against a real AWS account yet.** If a result differs from the guide, stop and find out why.
 
@@ -460,7 +461,8 @@ kubectl apply -f apps-gitops/clusters/dev/root.yaml
 **Check:** within a few minutes, `root` and `network-policies` are both `Synced` and `Healthy`, and there are four policies in `dev`.
 
 ```bash
-kubectl get applications -n argocd
+argocd app list
+kubectl get applications -n argocd -o custom-columns="NAME:.metadata.name,HEALTH:.status.health.status,SYNC:.status.sync.status"
 kubectl get networkpolicy -n dev
 ```
 
@@ -496,22 +498,128 @@ kubectl get networkpolicy allow-monitoring -n dev
 
 ---
 
-# Phases 3 to 7: still to build
+# Phase 3: First service
+
+Needs a working `myidp-dev` cluster with Phase 2 finished (`root` and `network-policies` synced), plus the `hello-service` public repo and `foundation/` already applied. The code and workflows below are **not written yet** — this section defines the app design, repo layout, credential plan, and step order before implementation.
+
+## Step 3.1: Design the app and prepare `hello-service`
+
+### App description
+
+`hello-service` is a small **Streamlit news search web app**:
+
+- Provides a simple UI with a **search keyword** text box, a **date range picker**, and a **Search** button (served on port `8501`).
+- Connects to **MEGA.nz** storage using `MegaNZClient` (`dataStorage2megaNZ.py`) to list `.md` files whose filenames contain a date (`YYYY-MM-DD`, `YYYY_MM_DD`, or `YYYYMMDD`).
+- Downloads only the files matching the selected date range into a temporary directory, performs case-insensitive line matching (grep-style), and renders the matching markdown news lines.
+- Reads credentials from environment variables (`MEGA_EMAIL`, `MEGA_PASSWORD`) and uses Streamlit caching so it does not re-login or re-download on every rerun.
+- In Phase 5, the storage backend can be swapped to or paired with **RDS PostgreSQL** (Crossplane) and **SSM Parameter Store** (External Secrets Operator) without changing the deployment model.
+
+### Files needed in the `hello-service` repo
+
+Move only the runtime code from the temporary `hello-app/` folder in `myIDP` (do **not** commit `hello-app/` to `myIDP`), then add tests, container files, and CI:
+
+```text
+hello-service/
+├── app.py                        # Streamlit UI, date parsing, grep search, caching
+├── dataStorage2megaNZ.py         # Reusable MEGA.nz client (login, list, download)
+├── requirements.txt              # streamlit, mega.py (+ pytest/ruff in dev or separate file)
+├── tests/
+│   └── test_search.py            # Unit tests for filename date parsing & grep matching
+├── Dockerfile                    # Runs streamlit on 0.0.0.0:8501 as a non-root user
+├── .dockerignore                 # Exclude .git, .venv, tests, *credential*.json, .env
+├── .gitignore                    # Ignore .venv, __pycache__, *credential*.json, .env
+├── README.md                     # How to run locally & required env vars
+└── .github/
+    └── workflows/
+        └── ci.yml                # PR checks (test/lint) and main build/push/digest PR
+```
+
+Later in Phase 7, Backstage adds `catalog-info.yaml` to this repo.
+
+**Do NOT copy into `hello-service`:** `megaNZ_credential.json`, `.venv/`, downloaded `.md` files, or any AWS account IDs.
+
+### How to manage credentials
+
+Do **not** keep `megaNZ_credential.json` in either Git repo or bake it into the Docker image. Also do **not** put runtime app credentials into GitHub Actions secrets — GitHub secrets are for **CI/build-time** use only, not for apps running inside EKS.
+
+| Where / when | Runtime credentials (`MEGA_EMAIL`, `MEGA_PASSWORD`) | CI / build credentials |
+| --- | --- | --- |
+| **Local laptop** | Export `MEGA_EMAIL` and `MEGA_PASSWORD` in your shell, or keep a gitignored `megaNZ_credential.json` locally | Not needed |
+| **Phase 3 (EKS, before ESO)** | Create a Kubernetes `Secret` manually in `dev` (and later `prod`) via `kubectl create secret generic`; reference it in the Helm chart by **secret name only** | **GitHub Actions Secrets** (repo settings): `AWS_ROLE_ARN` (OIDC role from `foundation/` output), `ECR_REPOSITORY`, and later (step 3.5) the GitHub App ID & private key. Keeps account IDs out of the public workflow YAML |
+| **Phase 5 (EKS + ESO)** | Store as standard `SecureString` parameters in **SSM Parameter Store** (`/myidp/<env>/hello-service/mega-email` and `mega-password`, free); **External Secrets Operator** syncs them into the same K8s `Secret` name automatically — zero app code change | Same as Phase 3 |
+
+Example one-time secret creation for Phase 3 (values stay out of Git):
+
+```bash
+kubectl -n dev create secret generic hello-service-mega \
+  --from-literal=MEGA_EMAIL="<your-mega-email>" \
+  --from-literal=MEGA_PASSWORD="<your-mega-password>"
+```
+
+**Done when:**
+
+- Unit tests pass locally (`pytest`).
+- Image builds cleanly and runs locally: `docker run --rm -p 8501:8501 -e MEGA_EMAIL=... -e MEGA_PASSWORD=... hello-service:local`.
+- Opening <http://localhost:8501> lets you search by keyword and date range.
+- `git status` in `hello-service` shows no credential files, `.env`, or account IDs.
+
+*(Note: for automated container health probes in Kubernetes, Streamlit provides `/_stcore/health` on port `8501`.)*
+
+## Step 3.2: Add pull request CI workflow
+
+- In `hello-service/.github/workflows/ci.yml`, run linting (e.g., `ruff`) and unit tests (`pytest`) on every pull request.
+- Never run fork code under `pull_request_target`, and pin third-party GitHub Actions by commit SHA.
+- **Done when:** a test PR shows a green check.
+
+## Step 3.3: Add build & push workflow on `main`
+
+- Store `AWS_ROLE_ARN` (from `terraform -chdir=bootstrap/foundation output github_role_arns`) and `ECR_REPOSITORY` (`<account-id>.dkr.ecr.eu-north-1.amazonaws.com/myidp/hello-service`) as **GitHub Actions Secrets** in `hello-service` (so your AWS account ID stays out of the public workflow file).
+- On push to `main`:
+  1. Assume `AWS_ROLE_ARN` using GitHub OIDC (`permissions: id-token: write`, no static AWS keys).
+  2. Build the container image and tag it `sha-<commit>`.
+  3. Scan the image with Trivy.
+  4. Push to Amazon ECR (`myidp/hello-service`) and capture the immutable `sha256:...` digest.
+- **Done when:** the image appears in ECR with no AWS access keys stored in GitHub.
+
+## Step 3.4: Create the shared Helm chart and ArgoCD `ApplicationSet` in `myIDP`
+
+- Add `charts/service/` — a reusable Helm chart rendering `Deployment`, `Service`, and optional `envFrom` secret references / probes.
+  - Set `containerPort: 8501` and Service `port: 8501` (with EKS VPC CNI `enableNetworkPolicy`, the **Service port must equal the container port**).
+  - Use `/_stcore/health` on port `8501` for readiness/liveness probes.
+  - Reference `hello-service-mega` by name in `envFrom` (no secret values in Git).
+- Add `apps-gitops/dev/hello-service/values.yaml` (and `apps-gitops/prod/hello-service/values.yaml` when ready for `prod`) containing the image repository, image digest, replica count, port `8501`, and secret name.
+- Add an `ApplicationSet` under `apps-gitops/clusters/dev/` (and later `prod/`) that discovers `apps-gitops/<env>/*/values.yaml` and deploys using `charts/service/`.
+- Create the `hello-service-mega` K8s `Secret` in `dev` (see step 3.1) before testing live searches.
+- **Done when:** ArgoCD lists `hello-service` as `Synced` and `Healthy`, and `kubectl port-forward -n dev svc/hello-service 8501:8501` opens the app.
+
+## Step 3.5: Create a GitHub App for digest PRs
+
+- Create a GitHub App restricted to the `myIDP` repo only, with write access to **Contents** and **Pull requests** (do not reuse this app for Backstage later).
+- Store the App ID and private key as GitHub Actions secrets in `hello-service`.
+- **Done when:** a workflow can mint a short-lived token and open a PR in `myIDP`.
+
+## Step 3.6: Open and auto-merge the `dev` digest PR from CI
+
+- Extend the `main` workflow in `hello-service` to open a PR in `myIDP` updating only the image digest in `apps-gitops/dev/hello-service/values.yaml`.
+- Enable auto-merge once required checks pass.
+- **Done when:** a push to `hello-service` `main` rolls out to `myidp-dev` automatically.
+
+## Step 3.7: Promote the same digest to `prod` (manual merge)
+
+- From the same CI run (never rebuilding the image), open a second PR updating only the image digest in `apps-gitops/prod/hello-service/values.yaml`.
+- Review and merge it manually.
+- **Done when:** `dev` and `prod` run the exact same `sha256:...` digest.
+
+## Step 3.8: Practise rollback
+
+- Revert the `prod` digest PR in `myIDP`.
+- **Done when:** ArgoCD reconciles the previous digest and the older version is running again.
+
+---
+
+# Phases 4 to 7: still to build
 
 These need code that is not in the repo yet. Write the exact commands for a phase when its code exists, so that they can be tested.
-
-## Phase 3: First service
-
-| Step | Do | Done when |
-| --- | --- | --- |
-| 3.1 | Add a small web app, tests and a `Dockerfile` to `hello-service` | It runs locally with `docker run` |
-| 3.2 | Add a pull request workflow: tests and lint | A test PR shows a green check |
-| 3.3 | Add a build workflow on `main`: assume the OIDC role, build, scan, push `sha-<commit>` | The image is in ECR, with no AWS keys stored in GitHub |
-| 3.4 | Create the shared Helm chart in `charts/service/`, add `values.yaml` under `apps-gitops/dev/hello-service/` and `apps-gitops/prod/hello-service/`, and add an ApplicationSet per cluster under `apps-gitops/clusters/<env>/` | Each cluster's ArgoCD lists its app |
-| 3.5 | Create a GitHub App limited to `myIDP`, with write access to contents and pull requests | A workflow can open a PR in `myIDP` |
-| 3.6 | Open the `dev` digest PR from CI, with auto-merge after checks | A push to `main` reaches `dev` by itself |
-| 3.7 | Open the `prod` PR with the same digest and merge it by hand | `dev` and `prod` run the same digest |
-| 3.8 | Revert the `prod` PR | The previous version is running again |
 
 ## Phase 4: Guardrails
 

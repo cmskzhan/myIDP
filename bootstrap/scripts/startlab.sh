@@ -22,3 +22,10 @@ terraform -chdir=cluster apply dev.tfplan || return 1
 aws eks update-kubeconfig --name myidp-dev --region eu-north-1 --profile myidp || return 1
 
 echo "Lab environment ready (myidp-dev)."
+
+# apply argoCD apps and verify they are healthy 
+kubectl apply -f ../apps-gitops/clusters/dev/root.yaml
+kubectl get applications -n argocd -o custom-columns="NAME:.metadata.name,HEALTH:.status.health.status,SYNC:.status.sync.status"
+
+# get application details for helloworld-app
+# kubectl get application helloworld-app -n argocd -o jsonpath='{.status.resources[*].{namespace,name,kind,status}}'

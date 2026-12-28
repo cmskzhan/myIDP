@@ -7,7 +7,7 @@ spec:
   project: default
   source:
     repoURL: https://github.com/cmskzhan/myIDP.git
-    targetRevision: main
+    targetRevision: master
     path: apps-gitops/clusters/dev
   destination:
     server: https://kubernetes.default.svc

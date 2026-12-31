@@ -67,13 +67,15 @@ spec:
                     : c.image
                 }
               ),
-              initContainers: !has(object.spec.initContainers) ? null : object.spec.initContainers.map(c,
-                Object.spec.initContainers_Element{
-                  name: c.name,
-                  image: c.image.startsWith("ecr.internal/")
-                    ? variables.ecrRegistry + "/" + c.image.substring(size("ecr.internal/"))
-                    : c.image
-                }
-              )
+              initContainers: has(object.spec.initContainers)
+                ? object.spec.initContainers.map(c,
+                    Object.spec.initContainers_Element{
+                      name: c.name,
+                      image: c.image.startsWith("ecr.internal/")
+                        ? variables.ecrRegistry + "/" + c.image.substring(size("ecr.internal/"))
+                        : c.image
+                    }
+                  )
+                : []
             }
           }

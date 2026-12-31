@@ -500,7 +500,7 @@ kubectl get networkpolicy allow-monitoring -n dev
 
 # Phase 3: First service
 
-Needs a working `myidp-dev` cluster with Phase 2 finished (`root` and `network-policies` synced), plus the `hello-service` public repo and `foundation/` already applied. The code and workflows below are **not written yet** — this section defines the app design, repo layout, credential plan, and step order before implementation.
+Needs a working `myidp-dev` cluster with Phase 2 finished (`root` and `network-policies` synced), plus the [`hello-service`](https://github.com/cmskzhan/hello-service) public repo and `foundation/` already applied. The code and workflows below are **not written yet** — this section defines the app design, repo layout, credential plan, and step order before implementation.
 
 ## Step 3.1: Design the app and prepare `hello-service`
 

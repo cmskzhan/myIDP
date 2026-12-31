@@ -1,0 +1,42 @@
+replicaCount: 1
+
+image:
+  # Replace <AWS_ACCOUNT_ID> before live cluster sync (kept out of this public repo).
+  repository: <AWS_ACCOUNT_ID>.dkr.ecr.eu-north-1.amazonaws.com/myidp/hello-service
+  # Verified digest from IDP-25 (sha-b78250ca300dadfd172151ce9e585ca2a0a22969).
+  # CI digest PRs (step 3.6) update only this field on promotion.
+  digest: sha256:066c58d8dd7f160693e296ab766f4f78abfb9be8714f08e960946ae283191e2
+
+port: 8501
+
+service:
+  type: ClusterIP
+
+# Secret created out-of-band in dev (step 3.1); synced by ESO in Phase 5.
+envFrom:
+  - secretRef:
+      name: hello-service-mega
+
+probes:
+  readiness:
+    enabled: true
+    path: /_stcore/health
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  liveness:
+    enabled: true
+    path: /_stcore/health
+    initialDelaySeconds: 20
+    periodSeconds: 20
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi

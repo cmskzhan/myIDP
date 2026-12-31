@@ -29,3 +29,14 @@ kubectl get applications -n argocd -o custom-columns="NAME:.metadata.name,HEALTH
 
 # get application details for helloworld-app
 # kubectl get application helloworld-app -n argocd -o jsonpath='{.status.resources[*].{namespace,name,kind,status}}'
+
+# before ESO in phase 5, create or update secret idempotently
+kubectl create namespace dev --dry-run=client -o yaml | kubectl apply -f -  # Ensure the dev namespace exists before creating the secret (ArgoCD may still be syncing root.yaml)
+kubectl -n dev create secret generic hello-service-mega \
+  --from-literal=MEGA_EMAIL="$MEGA_EMAIL" \
+  --from-literal=MEGA_PASSWORD="$MEGA_PASSWORD" \
+  --dry-run=client -o yaml | kubectl apply -f -
+
+# In case need access to argoCD webUI
+# kubectl port-forward -n argocd svc/argocd-server 8080:443
+argocd admin initial-password -n argocd

@@ -1,0 +1,81 @@
+replicaCount: 1
+
+image:
+  # Full registry path without tag or digest, e.g. <account-id>.dkr.ecr.eu-north-1.amazonaws.com/myidp/<service>
+  repository: ""
+  # Immutable sha256 digest (required when rendering), e.g. sha256:...
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  automount: false
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+podLabels: {}
+
+# Set to true only for workloads permitted to reach the RDS database subnets.
+# Enforced by policies/network/<env>.yaml.
+dbAccess: false
+
+podSecurityContext:
+  runAsNonRoot: true
+  fsGroup: 1000
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop:
+      - ALL
+  readOnlyRootFilesystem: false
+
+# Single port used for both containerPort and Service port.
+# EKS VPC CNI enableNetworkPolicy requires Service port == container port.
+port: 8080
+
+service:
+  type: ClusterIP
+  annotations: {}
+
+env: []
+# Secret or ConfigMap references by name only; never store secret values in Git.
+envFrom: []
+
+probes:
+  readiness:
+    enabled: true
+    path: /healthz
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  liveness:
+    enabled: true
+    path: /healthz
+    initialDelaySeconds: 15
+    periodSeconds: 20
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+# Reserved for Phase 6 (Observability): app-specific Prometheus alerts.
+alerts: []

@@ -24,7 +24,7 @@ resource "aws_ecr_lifecycle_policy" "service" {
       selection = {
         tagStatus   = "any"
         countType   = "imageCountMoreThan"
-        countNumber = 20
+        countNumber = 5
       }
       action = { type = "expire" }
     }]
@@ -55,13 +55,13 @@ data "aws_iam_policy_document" "github_trust" {
       values   = ["sts.amazonaws.com"]
     }
 
-    # Only the main branch of this one repo. Repos created after July 15, 2026
+    # Only the master branch of this one repo. Repos created after July 15, 2026
     # include numeric IDs in the subject; older repos may not.
     condition {
       test     = "StringEquals"
       variable = "token.actions.githubusercontent.com:sub"
       values = [
-        "repo:${var.github_owner}@${var.github_owner_id}/${each.value.repo}@${each.value.repo_id}:ref:refs/heads/main"
+        "repo:${var.github_owner}@${var.github_owner_id}/${each.value.repo}@${each.value.repo_id}:ref:refs/heads/master"
       ]
     }
   }

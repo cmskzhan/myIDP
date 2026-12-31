@@ -60,7 +60,7 @@ spec:
           Object{
             spec: Object.spec{
               containers: object.spec.containers.map(c,
-                Object.spec.containers_Element{
+                Object.spec.containers{
                   name: c.name,
                   image: c.image.startsWith("ecr.internal/")
                     ? variables.ecrRegistry + "/" + c.image.substring(size("ecr.internal/"))
@@ -69,7 +69,7 @@ spec:
               ),
               initContainers: has(object.spec.initContainers)
                 ? object.spec.initContainers.map(c,
-                    Object.spec.initContainers_Element{
+                    Object.spec.initContainers{
                       name: c.name,
                       image: c.image.startsWith("ecr.internal/")
                         ? variables.ecrRegistry + "/" + c.image.substring(size("ecr.internal/"))

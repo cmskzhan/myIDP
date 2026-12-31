@@ -23,6 +23,13 @@ aws eks update-kubeconfig --name myidp-dev --region eu-north-1 --profile myidp |
 
 echo "Lab environment ready (myidp-dev)."
 
+# Create/update the out-of-band ECR registry ConfigMap used by Kyverno (IDP-57)
+# so the AWS account ID never needs to be committed to the public repo.
+kubectl create namespace kyverno --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n kyverno create configmap registry-config \
+  --from-literal=ecrRegistry="${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com" \
+  --dry-run=client -o yaml | kubectl apply -f -
+
 # apply argoCD apps and verify they are healthy 
 kubectl apply -f ../apps-gitops/clusters/dev/root.yaml
 kubectl get applications -n argocd -o custom-columns="NAME:.metadata.name,HEALTH:.status.health.status,SYNC:.status.sync.status"

@@ -1,11 +1,12 @@
 replicaCount: 1
 
 image:
-  # Replace <AWS_ACCOUNT_ID> before live cluster sync (kept out of this public repo).
-  repository: <AWS_ACCOUNT_ID>.dkr.ecr.eu-north-1.amazonaws.com/myidp/hello-service
+  # Placeholder host rewritten to the real ECR registry at Pod creation by Kyverno
+  # (policies/kyverno/rewrite-ecr-registry.yaml), keeping the AWS account ID out of Git.
+  repository: ecr.internal/myidp/hello-service
   # Verified digest from IDP-25 (sha-b78250ca300dadfd172151ce9e585ca2a0a22969).
   # CI digest PRs (step 3.6) update only this field on promotion.
-  digest: sha256:066c58d8dd7f160693e296ab766f4f78abfb9be8714f08e960946ae283191e2
+  digest: sha256:7185c04787f91407912b00110ad88a377008b91e60ad8eddd2cd94793c1a0ef3
 
 port: 8501
 

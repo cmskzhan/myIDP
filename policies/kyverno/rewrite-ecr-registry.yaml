@@ -1,0 +1,79 @@
+# Least-privilege access so Kyverno's admission controller can read only the
+# out-of-band registry-config ConfigMap (created by bootstrap/scripts/startlab.sh).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kyverno-read-registry-config
+  namespace: kyverno
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: ["registry-config"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kyverno-read-registry-config
+  namespace: kyverno
+subjects:
+  - kind: ServiceAccount
+    name: kyverno-admission-controller
+    namespace: kyverno
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kyverno-read-registry-config
+---
+# Rewrites placeholder images starting with "ecr.internal/" to the cluster's
+# real ECR registry at Pod creation time. Mutates Pods (not Deployments) so
+# ArgoCD keeps the Deployment Synced/Healthy with no sync loop.
+apiVersion: policies.kyverno.io/v1
+kind: MutatingPolicy
+metadata:
+  name: rewrite-ecr-registry
+spec:
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: NotIn
+          values: ["kube-system", "kyverno"]
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+  matchConditions:
+    - name: has-placeholder-registry
+      expression: >-
+        object.spec.containers.exists(c, c.image.startsWith("ecr.internal/")) ||
+        object.spec.?initContainers.orValue([]).exists(c, c.image.startsWith("ecr.internal/"))
+  variables:
+    - name: ecrRegistry
+      expression: >-
+        resource.Get("v1", "configmaps", "kyverno", "registry-config").data.ecrRegistry
+  mutations:
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          Object{
+            spec: Object.spec{
+              containers: object.spec.containers.map(c,
+                Object.spec.containers_Element{
+                  name: c.name,
+                  image: c.image.startsWith("ecr.internal/")
+                    ? variables.ecrRegistry + "/" + c.image.substring(size("ecr.internal/"))
+                    : c.image
+                }
+              ),
+              initContainers: !has(object.spec.initContainers) ? null : object.spec.initContainers.map(c,
+                Object.spec.initContainers_Element{
+                  name: c.name,
+                  image: c.image.startsWith("ecr.internal/")
+                    ? variables.ecrRegistry + "/" + c.image.substring(size("ecr.internal/"))
+                    : c.image
+                }
+              )
+            }
+          }

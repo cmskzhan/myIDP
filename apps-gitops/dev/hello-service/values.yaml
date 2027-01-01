@@ -6,7 +6,7 @@ image:
   repository: ecr.internal/myidp/hello-service
   # Verified digest from IDP-25 (sha-b78250ca300dadfd172151ce9e585ca2a0a22969).
   # CI digest PRs (step 3.6) update only this field on promotion.
-  digest: sha256:5d8ee46d7878627740aff8e96e247f8833deae648754625449f18a2656e0f84c
+  digest: sha256:379037f7486d66a2ad938004a02237b276b6a6c7972ec07e11882052b4f7ab35
 
 port: 8501
 

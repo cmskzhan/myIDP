@@ -6,7 +6,7 @@ image:
   repository: ecr.internal/myidp/hello-service
   # Promoted from dev by digest (never rebuilt for prod).
   # CI digest PRs (step 3.7) update only this field for manual merge.
-  digest: sha256:7605fee445b2d3ecbdfc54a2bb6635cab128b79315f4037db4a8eeaa78fe72f5
+  digest: sha256:379037f7486d66a2ad938004a02237b276b6a6c7972ec07e11882052b4f7ab35
 
 port: 8501
 

@@ -531,7 +531,7 @@ hello-service/
 ├── README.md                     # How to run locally & required env vars
 └── .github/
     └── workflows/
-        └── ci.yml                # PR checks (test/lint) and main build/push/digest PR
+        └── cicd.yml              # PR checks (test/lint) and main build/push/digest PR
 ```
 
 Later in Phase 7, Backstage adds `catalog-info.yaml` to this repo.
@@ -567,7 +567,7 @@ kubectl -n dev create secret generic hello-service-mega \
 
 ## Step 3.2: Add pull request CI workflow
 
-- In `hello-service/.github/workflows/ci.yml`, run linting (e.g., `ruff`) and unit tests (`pytest`) on every pull request.
+- In `hello-service/.github/workflows/cicd.yml`, run linting (e.g., `ruff`) and unit tests (`pytest`) on every pull request.
 - Never run fork code under `pull_request_target`, and pin third-party GitHub Actions by commit SHA.
 - **Done when:** a test PR shows a green check.
 

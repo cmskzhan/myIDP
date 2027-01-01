@@ -246,7 +246,7 @@ platform/                       # Platform repo
 ├── src/
 ├── Dockerfile
 ├── catalog-info.yaml
-└── .github/workflows/ci.yml
+└── .github/workflows/cicd.yml
 ```
 
 `policies/opa/xr_security.rego` (OPA 1.x syntax). Omitted fields are denied; a plain `input.spec.storageEncrypted != true` would silently allow them.

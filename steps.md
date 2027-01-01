@@ -6,8 +6,9 @@ The [roadmap](README.md#6-roadmap) as exact steps. Do them in order, and do not 
 | --- | --- |
 | [1. Bootstrap](#phase-1-bootstrap) | Exact commands |
 | [2. GitOps](#phase-2-gitops) | Exact commands |
-| [3. First service](#phase-3-first-service) | App design, repo layout, credentials & steps (code to be written) |
-| [4 to 7](#phases-4-to-7-still-to-build) | Ordered tasks only; the code for them is not written yet |
+| [3. First service](#phase-3-first-service) | App design, repo layout, credentials & steps (done) |
+| [4. Guardrails](#phase-4-guardrails) | Policy, signing & admission design, repo layout & steps (code to be written) |
+| [5 to 7](#phases-5-to-7-still-to-build) | Ordered tasks only; the code for them is not written yet |
 
 **Nothing here has been run against a real AWS account yet.** If a result differs from the guide, stop and find out why.
 
@@ -617,21 +618,247 @@ kubectl -n dev create secret generic hello-service-mega \
 
 ---
 
-# Phases 4 to 7: still to build
+# Phase 4: Guardrails
+
+Needs Phase 3 finished (`hello-service` running in `myidp-dev` via digest from `apps-gitops/dev/hello-service/values.yaml`, and promoted to `prod` in `apps-gitops/prod/hello-service/values.yaml`). Note the current state of `myIDP` before starting:
+
+- **Default branch is `master`** (used by ArgoCD `targetRevision`, `foundation/` OIDC trust policy, and digest PRs).
+- **Kyverno `3.10.0` is already installed** by ArgoCD (`apps-gitops/clusters/dev/kyverno.yaml` and `apps-gitops/clusters/prod/kyverno.yaml`) for the `rewrite-ecr-registry` `MutatingPolicy` in `policies/kyverno/`. Do **not** reinstall it in Phase 4.
+- **`values.yaml` uses the placeholder host `ecr.internal/myidp/hello-service`** so your AWS account ID stays out of Git; Kyverno rewrites it at Pod `CREATE` time using the out-of-band `kyverno/registry-config` ConfigMap.
+- **Both `clusters/dev/kyverno-policies.yaml` and `clusters/prod/kyverno-policies.yaml` sync the entire `policies/kyverno/` directory** with no `include:` filter yet. Keep that in mind before switching any policy to `Deny` (see [step 4.7](#step-47-switch-imagevalidatingpolicy-to-deny-mode)).
+
+The policies, workflows, and `CODEOWNERS` below are **not written yet** — this section defines the guardrail design, file layout, interaction with Phase 3, and step order before implementation.
+
+### Files added or updated in Phase 4
+
+```text
+myIDP/
+├── .github/
+│   ├── CODEOWNERS                         # Review gates for policies, workflows, charts, bootstrap
+│   └── workflows/
+│       └── policy.yml                     # PR checks: opa test + helm template + conftest
+├── policies/
+│   ├── opa/
+│   │   ├── xr_security.rego               # Crossplane RDS rules (ready ahead of Phase 5)
+│   │   ├── xr_security_test.rego          # Unit tests incl. missing-field cases
+│   │   ├── k8s_baseline.rego              # Rendered chart checks (digest, LB, securityContext, ports)
+│   │   └── k8s_baseline_test.rego         # Unit tests incl. missing-field cases
+│   └── kyverno/
+│       ├── rewrite-ecr-registry.yaml      # Existing (Phase 3): MutatingPolicy
+│       └── verify-image-signature.yaml    # New (Phase 4): ImageValidatingPolicy (Audit -> Deny)
+├── bootstrap/
+│   ├── foundation/main.tf                 # Review ECR lifecycle countNumber (currently 5)
+│   └── cluster/iam.tf                     # Optional dedicated Pod Identity role for Kyverno
+└── apps-gitops/
+    └── clusters/
+        ├── dev/kyverno-policies.yaml      # Optional directory.include if staging Audit vs Deny
+        └── prod/kyverno-policies.yaml
+
+hello-service/
+└── .github/workflows/cicd.yml             # Add keyless Cosign signing by digest on master push
+```
+
+### How the two enforcement layers fit together
+
+| Layer | Runs where | Catches | Policy API |
+| --- | --- | --- | --- |
+| **Shift-left (pre-merge)** | GitHub Actions on `myIDP` PRs | Misconfigured `values.yaml`, Helm templates, and (Phase 5) Crossplane XRs before merge | OPA 1.x Rego via `opa test` + `conftest` |
+| **Admission (cluster-side)** | Kyverno `3.10.0` in EKS on Pod `CREATE` | Unsigned/foreign images, out-of-band `kubectl` runs, and bypassed PRs | `policies.kyverno.io/v1` `ImageValidatingPolicy` |
+
+*(Never run new Kyverno policies with the legacy `ClusterPolicy` API.)*
+
+## Step 4.1: Add OPA/Rego rules and unit tests in `policies/opa/`
+
+Use **OPA 1.x syntax** (`if`, `contains`, `in`). Always read fields with `object.get(input, [...], <failing-default>)` so omitted fields are **denied**, not silently skipped.
+
+- **`policies/opa/xr_security.rego` + `xr_security_test.rego`:** add the Crossplane RDS rules from [README.md](README.md#3-reference-repo-topology--policy-snippet) (`storageEncrypted == true`, allowed `instanceClass` set) so they are ready before Phase 5.
+- **`policies/opa/k8s_baseline.rego` + `k8s_baseline_test.rego`:** enforce the actual contract of `charts/service/` on rendered `Deployment` and `Service` manifests:
+  - Block `Service` objects with `spec.type == "LoadBalancer"` (public + ~$25/month).
+  - Require every container image in a `Deployment` to use an immutable `@sha256:` digest (reject mutable tags and `:latest`).
+  - Require container images to start with `ecr.internal/myidp/` (matching the Phase 3 placeholder convention so account IDs stay out of Git) or a future explicit allowlist.
+  - Require pod/container hardening matching `charts/service/values.yaml`: `runAsNonRoot: true`, `allowPrivilegeEscalation: false`, `capabilities.drop` includes `ALL`, and `automountServiceAccountToken: false`.
+  - Require `resources.requests` (`cpu`, `memory`) and `resources.limits` (`cpu`, `memory`) on every container.
+  - Verify `Service` port equals `containerPort` (required by EKS VPC CNI `enableNetworkPolicy`; note `charts/service/` uses named `targetPort: http`, so resolve or check both values).
+  - Test valid, invalid, **and omitted-field** cases in `*_test.rego`.
+
+*(Optional quick check: install `opa` and `conftest` locally — e.g. `brew install opa conftest` — before writing the workflow.)*
+
+**Done when:**
+
+- `opa test policies/opa -v` passes with zero failures.
+- Rendering `hello-service` locally passes Conftest:
+
+```bash
+helm template hello-service charts/service -f apps-gitops/dev/hello-service/values.yaml \
+  | conftest test -p policies/opa -
+helm template hello-service charts/service -f apps-gitops/prod/hello-service/values.yaml \
+  | conftest test -p policies/opa -
+```
+
+## Step 4.2: Run OPA & Conftest on `myIDP` PRs and make it a required check
+
+- Create `.github/workflows/policy.yml` in `myIDP`:
+  - Trigger on `pull_request` targeting `master` (never `pull_request_target` on a public repo).
+  - Set minimal `permissions: { contents: read }`.
+  - Pin every third-party GitHub Action by **full commit SHA** (not mutable tags like `@v4`).
+  - Steps:
+    1. Run `opa test policies/opa -v`.
+    2. Loop over every `apps-gitops/dev/*/values.yaml` and `apps-gitops/prod/*/values.yaml`, run `helm template <service> charts/service -f <values-file>`, and pipe into `conftest test -p policies/opa -` (Conftest must inspect rendered YAML, not raw `values.yaml`).
+    3. Fail if any `values.yaml` under `apps-gitops/` contains a 12-digit AWS account ID pattern instead of `ecr.internal/` (optional defense-in-depth check).
+    4. *(Placeholder for Phase 5)* Also run `conftest test -p policies/opa` against `infra-gitops/`.
+- In GitHub repository settings (**Settings → Branches → Branch protection rules** for `master`):
+  - Require pull requests before merging.
+  - Enable **Require status checks to pass before merging** and select the job name from `.github/workflows/policy.yml`.
+- Confirm **auto-merge for `dev` digest PRs** (step 3.6) still succeeds once the required check is active (digest PRs only change `digest: sha256:...` and should pass cleanly).
+
+**Done when:**
+
+- A normal PR (and a `dev` digest PR) turns the Conftest check green.
+- A throwaway test PR that sets `service.type: LoadBalancer` or omits `digest` fails the check and **cannot be merged** (close it without merging).
+
+## Step 4.3: Add `CODEOWNERS` for policies and workflows
+
+- Create `.github/CODEOWNERS` in `myIDP` covering sensitive platform paths:
+  - `/.github/`
+  - `/policies/`
+  - `/charts/service/`
+  - `/bootstrap/`
+  - `/apps-gitops/clusters/`
+  - *(Add `/crossplane/` and `/infra-gitops/prod/` in Phase 5.)*
+- **Do NOT add `/apps-gitops/dev/` to `CODEOWNERS`** — otherwise Phase 3's CI auto-merge for `dev` digest PRs (step 3.6) will block waiting for human review. Leave `/apps-gitops/prod/` for manual merge as configured in step 3.7.
+- Note for a **single-owner GitHub account**: GitHub does not let the PR author approve their own PR, so enabling *Require review from Code Owners* on `master` can block your own PRs unless you bypass protection or add a second reviewer. Decide explicitly whether to keep `CODEOWNERS` as an automatic review-request marker for now or enforce it with admin bypass.
+
+**Done when:**
+
+- Opening a test PR that touches `policies/` or `.github/` automatically requests review from the listed owner (close without merging).
+
+## Step 4.4: Sign images with Cosign (keyless OIDC) in `hello-service`
+
+- Use **keyless Cosign** (GitHub Actions OIDC + Sigstore Fulcio/Rekor) so there is **no long-lived signing private key** to store or rotate. Because `hello-service` is public, recording the repo/workflow identity in the Rekor transparency log is fine.
+- Update `hello-service/.github/workflows/cicd.yml` on the `master` push job:
+  - Confirm `permissions:` includes `id-token: write` (already present for AWS OIDC).
+  - Install Cosign using `sigstore/cosign-installer` pinned by **full commit SHA**.
+  - Immediately after pushing to ECR and capturing `DIGEST` (step 3.3), sign **by immutable digest** (never by mutable tag):
+
+```bash
+cosign sign --yes "${ECR_REPOSITORY}@${DIGEST}"
+```
+
+- **Check the ECR lifecycle policy before signing:** in `bootstrap/foundation/main.tf`, `countNumber` is currently `5` (even though the rule description says `"Keep the 20 newest images"`). Cosign stores signatures as `.sig` tags or OCI referrers in the same ECR repository, which count toward total images and can cause an aggressive limit of `5` to expire an active image or its signature. Raise `countNumber` (e.g., to `20`) and run `terraform -chdir=bootstrap/foundation plan && apply` if needed.
+- Verify the signed digest from your laptop (no AWS credentials needed in the command beyond `aws ecr get-login-password` for ECR pull access):
+
+```bash
+aws ecr get-login-password --region eu-north-1 --profile myidp \
+  | docker login --username AWS --password-stdin "${AWS_ACCOUNT_ID}.dkr.ecr.eu-north-1.amazonaws.com"
+
+cosign verify \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+  --certificate-identity-regexp "^https://github.com/cmskzhan/hello-service/\\.github/workflows/cicd\\.yml@refs/heads/master$" \
+  "${AWS_ACCOUNT_ID}.dkr.ecr.eu-north-1.amazonaws.com/myidp/hello-service@<sha256-digest>"
+```
+
+- Let CI open the new digest PR for `dev` (and merge it to `prod`) so both environments run a **signed** digest before turning on Kyverno verification.
+
+**Done when:**
+
+- `cosign verify` exits `0` and prints the signature payload matching `hello-service`'s `cicd.yml@refs/heads/master` workflow identity.
+
+## Step 4.5: Verify Kyverno & configure ECR read access
+
+Kyverno `3.10.0` is **already deployed** by ArgoCD (`apps-gitops/clusters/dev/kyverno.yaml` and `prod/kyverno.yaml`). Here you confirm it is healthy and can read private ECR signatures (and reach Sigstore endpoints to verify keyless signatures).
+
+- **Confirm Kyverno is running:**
+
+```bash
+kubectl get pods -n kyverno
+kubectl get mutatingpolicies
+```
+
+- **ECR read access for `kyverno-admission-controller`:**
+  - The EKS node role (`myidp-<env>-node` in `bootstrap/cluster/iam.tf`) already attaches `AmazonEC2ContainerRegistryPullOnly`. Test first whether Kyverno can read ECR image manifests/signatures via the node role (no extra IAM needed).
+  - If you want least-privilege Pod Identity parity with `external-secrets` and `crossplane`, add a `kyverno` entry to `aws_iam_role.pod` and `aws_eks_pod_identity_association.this` in `bootstrap/cluster/iam.tf` targeting `namespace = "kyverno"`, `service_account = "kyverno-admission-controller"`, scoped to ECR read actions (`ecr:GetAuthorizationToken`, `ecr:BatchCheckLayerAvailability`, `ecr:BatchGetImage`, `ecr:GetDownloadUrlForLayer`, `ecr:DescribeImages`) on `arn:aws:ecr:eu-north-1:<account-id>:repository/myidp/*`.
+  - Confirm outbound HTTPS works from nodes to ECR and Sigstore (`tuf-repo-cdn.sigstore.dev`, `rekor.sigstore.dev`) — nodes are in public subnets with internet egress and no NAT gateway.
+- **Interaction with `rewrite-ecr-registry`:**
+  - In Kubernetes admission control, **all mutating webhooks run before all validating webhooks**. So when a Pod is created with `ecr.internal/myidp/hello-service@sha256:...`, Kyverno's `MutatingPolicy` (`rewrite-ecr-registry`) rewrites it to `<account-id>.dkr.ecr.eu-north-1.amazonaws.com/myidp/hello-service@sha256:...` **before** `ImageValidatingPolicy` runs.
+  - Because the `Deployment` object itself still stores `ecr.internal/...` (so ArgoCD stays `Synced`/`Healthy`), scope `ImageValidatingPolicy` to **`pods` on `CREATE`** only — do **not** validate `deployments` or background-scan unmutated `Deployment` specs, or they will fail on the placeholder host.
+
+**Done when:**
+
+- All four Kyverno pods (`admission`, `background`, `cleanup`, `reports`) are `Running` and Ready, and `rewrite-ecr-registry` is active.
+
+## Step 4.6: Add `ImageValidatingPolicy` in `Audit` mode
+
+- Create `policies/kyverno/verify-image-signature.yaml` using **`policies.kyverno.io/v1` `ImageValidatingPolicy`** (the `kyverno-policies` ArgoCD Application syncs `policies/kyverno/` automatically):
+  - `matchConstraints`:
+    - `namespaceSelector`: target app namespaces (`dev`, `prod`) — exclude `kube-system`, `kyverno`, `argocd`.
+    - `resourceRules`: `apiGroups: [""]`, `resources: ["pods"]`, `operations: ["CREATE"]`.
+  - `validationActions: ["Audit"]` (start non-blocking so you can inspect reports without breaking deployments).
+  - `failurePolicy: Ignore` while tuning in `Audit` mode.
+  - Configure `attestors` for **keyless Cosign** verification:
+    - OIDC issuer: `https://token.actions.githubusercontent.com`
+    - Subject regex matching `hello-service`'s signing workflow on `master` (keep it structured so new services added in Phase 7 can be matched cleanly).
+    - Do **not** hardcode your AWS account ID in the policy YAML — match on the repository path (`*/myidp/*`) or reference `kyverno/registry-config` if restricting to your registry host.
+  - Verify `autogen` / policy scoping does **not** flag unmutated `Deployment` objects still holding `ecr.internal/...`.
+- Commit and push to `master`; wait for ArgoCD `kyverno-policies` to report `Synced` and `Healthy`.
+- **Test both signed and unsigned images in `dev`:**
+  1. Restart the signed `hello-service` deployment and confirm it passes:
+
+     ```bash
+     kubectl rollout restart deployment/hello-service -n dev
+     kubectl rollout status deployment/hello-service -n dev
+     ```
+
+  2. Run an unsigned test pod in `dev` (it **must start** in `Audit` mode, and be **reported** as a violation):
+
+     ```bash
+     kubectl run unsigned-test -n dev --restart=Never --image=busybox:1.37 -- sleep 60
+     kubectl get pod unsigned-test -n dev
+     sleep 15
+     kubectl get policyreport -n dev -o wide
+     kubectl describe policyreport -n dev
+     kubectl delete pod unsigned-test -n dev
+     ```
+
+  3. If Kyverno logs any ECR auth or Sigstore TUF errors (`kubectl logs -n kyverno -l app.kubernetes.io/component=admission-controller --tail=100`), fix them before moving to step 4.7.
+
+**Done when:**
+
+- The `unsigned-test` pod runs in `Audit` mode and produces a `fail` entry in `PolicyReport`.
+- The signed `hello-service` pod produces a `pass` entry (no signature violation).
+
+## Step 4.7: Switch `ImageValidatingPolicy` to `Deny` mode
+
+- Update `policies/kyverno/verify-image-signature.yaml` to set `validationActions: ["Deny"]`.
+- **Staged rollout caveat:** because both `apps-gitops/clusters/dev/kyverno-policies.yaml` and `apps-gitops/clusters/prod/kyverno-policies.yaml` currently sync the whole `policies/kyverno/` directory, switching `verify-image-signature.yaml` to `Deny` affects **both** clusters when synced. If you want `dev` in `Deny` while `prod` stays in `Audit` first, either split into `policies/kyverno/dev/` and `policies/kyverno/prod/` (or use `directory.include`) before merging.
+- **Availability note:** `apps-gitops/clusters/<env>/kyverno.yaml` runs `admissionController.replicas: 1` for PoC cost reasons. Keep `kube-system`, `kyverno`, and `argocd` excluded via `namespaceSelector`, and decide intentionally whether to use `failurePolicy: Fail` (stricter security) or `Ignore` (prevents a single Kyverno pod restart from blocking `dev` pod creation).
+- Commit and push to `master`; wait for ArgoCD `kyverno-policies` to sync.
+- **Test in `dev`:**
+  1. Confirm the signed `hello-service` pod still rolls out cleanly:
+
+     ```bash
+     kubectl rollout restart deployment/hello-service -n dev
+     kubectl rollout status deployment/hello-service -n dev
+     ```
+
+  2. Confirm an unsigned pod is now **rejected** by admission control:
+
+     ```bash
+     kubectl run unsigned-test -n dev --restart=Never --image=busybox:1.37 -- sleep 30
+     ```
+
+     *(Expected: API server denies creation with an error referencing `verify-image-signature`.)*
+
+*(Note: once `Deny` is active in `dev`, ad-hoc unsigned test pods like the `busybox` probe in [step 2.4](#step-24-prove-the-network-policies-work) will also be rejected — that confirms the guardrail is working.)*
+
+**Done when:**
+
+- An unsigned image is rejected in `dev`, signed `hello-service` stays `Healthy`, and you end the session cleanly with `source bootstrap/scripts/finish_lab.sh` (or [step 1.10](#step-110-destroy-the-cluster-end-of-every-session)).
+
+---
+
+# Phases 5 to 7: still to build
 
 These need code that is not in the repo yet. Write the exact commands for a phase when its code exists, so that they can be tested.
-
-## Phase 4: Guardrails
-
-| Step | Do | Done when |
-| --- | --- | --- |
-| 4.1 | Add the [Rego rules and tests](README.md#3-reference-repo-topology--policy-snippet) to `policies/opa/` | `opa test policies/opa` passes |
-| 4.2 | On every `myIDP` PR, render the charts with `helm template`, run Conftest on the result, and make it a required check | A PR that breaks a rule cannot be merged |
-| 4.3 | Add CODEOWNERS for policies and workflows | Changes to them request a review |
-| 4.4 | Sign images with Cosign in the build workflow | `cosign verify` passes for the digest |
-| 4.5 | Install Kyverno through ArgoCD, with ECR read access | Its pods are running |
-| 4.6 | Add the signature policy in `Audit` | Unsigned images are reported, signed ones are not |
-| 4.7 | Switch it to `Deny` | An unsigned image is rejected in `dev` |
 
 ## Phase 5: Infrastructure
 
